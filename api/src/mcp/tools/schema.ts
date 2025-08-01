@@ -1,12 +1,19 @@
-import type { Collection, Field, PrimaryKey, Relation, SnapshotRelation } from '@directus/types';
-import { toArray } from '@directus/utils';
 import { z } from 'zod';
-import { ItemsService } from '../../services/items.js';
+import type { Field, Relation, Collection } from '@directus/types';
+
+import { CollectionsService, FieldsService, RelationsService } from '../../services/index.js';
 import { getSnapshot } from '../../utils/get-snapshot.js';
+import { getSchema } from '../../utils/get-schema.js';
 import { PrimaryKeySchema, QuerySchema } from '../schema.js';
 import { defineTool } from '../tool.js';
+import { schemaToolPrompt } from '../tool-prompts/schema.js';
+import { getSystemFields } from '../utils/optional-fields.js';
+import { toArray } from '@directus/utils';
 
+// Schemas
 const CollectionItemSchema = z.custom<Collection>();
+const FieldItemSchema = z.custom<Field>();
+const RelationItemSchema = z.custom<Relation>();
 
 const CollectionValidateSchema = z.union([
 	z.object({
@@ -14,6 +21,18 @@ const CollectionValidateSchema = z.union([
 		action: z.literal('create'),
 		data: z.union([z.array(CollectionItemSchema), CollectionItemSchema]),
 		query: QuerySchema.optional(),
+		options: z
+			.object({
+				systemFields: z.object({
+					status: z.union([z.boolean(), z.string()]).optional(),
+					sort: z.union([z.boolean(), z.string()]).optional(),
+					userCreated: z.union([z.boolean(), z.string()]).optional(),
+					dateCreated: z.union([z.boolean(), z.string()]).optional(),
+					userUpdated: z.union([z.boolean(), z.string()]).optional(),
+					dateUpdated: z.union([z.boolean(), z.string()]).optional(),
+				}),
+			})
+			.optional(),
 	}),
 	z.object({
 		type: z.literal('collection'),
@@ -35,14 +54,11 @@ const CollectionValidateSchema = z.union([
 	}),
 ]);
 
-const FieldItemSchema = z.custom<Field>();
-
 const FieldValidateSchema = z.union([
 	z.object({
 		type: z.literal('field'),
 		action: z.literal('create'),
 		data: z.union([z.array(FieldItemSchema), FieldItemSchema]),
-		query: QuerySchema.optional(),
 	}),
 	z.object({
 		type: z.literal('field'),
@@ -55,7 +71,6 @@ const FieldValidateSchema = z.union([
 		action: z.literal('update'),
 		data: FieldItemSchema,
 		keys: z.array(PrimaryKeySchema).optional(),
-		query: QuerySchema.optional(),
 	}),
 	z.object({
 		type: z.literal('field'),
@@ -64,14 +79,11 @@ const FieldValidateSchema = z.union([
 	}),
 ]);
 
-const RelationItemSchema = z.custom<Relation>();
-
 const RelationValidateSchema = z.union([
 	z.object({
 		type: z.literal('relation'),
 		action: z.literal('create'),
 		data: z.union([z.array(RelationItemSchema), RelationItemSchema]),
-		query: QuerySchema.optional(),
 	}),
 	z.object({
 		type: z.literal('relation'),
@@ -84,16 +96,11 @@ const RelationValidateSchema = z.union([
 		action: z.literal('update'),
 		data: RelationItemSchema,
 		keys: z.array(PrimaryKeySchema).optional(),
-		query: QuerySchema.optional(),
 	}),
 	z.object({
 		type: z.literal('relation'),
 		action: z.literal('delete'),
 		keys: z.array(PrimaryKeySchema),
-	}),
-	z.object({
-		type: z.literal('relation'),
-		action: z.literal('overview'),
 	}),
 ]);
 
@@ -113,6 +120,21 @@ const InputSchema = z.object({
 	action: z.enum(['read', 'create', 'update', 'delete']).optional().describe('The operation to perform'),
 	query: QuerySchema.optional().describe(''),
 	keys: z.array(PrimaryKeySchema).optional().describe(''),
+	options: z
+		.object({
+			systemFields: z.object({
+				status: z.union([z.boolean(), z.string()]).optional(),
+				sort: z.union([z.boolean(), z.string()]).optional(),
+				userCreated: z.union([z.boolean(), z.string()]).optional(),
+				dateCreated: z.union([z.boolean(), z.string()]).optional(),
+				userUpdated: z.union([z.boolean(), z.string()]).optional(),
+				dateUpdated: z.union([z.boolean(), z.string()]).optional(),
+			}),
+		})
+		.optional()
+		.describe(
+			'When creating a collection, you can specify which system fields to include. Add true to include the field, or provide a custom name for the field.',
+		),
 	data: z
 		.union([
 			z.array(CollectionValidateSchema),
@@ -123,199 +145,213 @@ const InputSchema = z.object({
 			RelationItemSchema,
 		])
 		.optional()
-		.describe(''),
+		.describe('The data to operate on'),
 });
 
-export interface fieldOverviewOutput {
-	name: string;
-	type: string;
-	primary_key?: boolean;
-	required?: boolean;
-	readonly?: boolean;
-	note?: string;
-	interface?: {
-		type: string;
-		choices?: Array<string | number>;
-	};
-	relation?: {
-		type: string;
-		related_collections: string[];
+interface OverviewOutput {
+	[collection: string]: {
+		[field: string]: FieldOverview;
 	};
 }
 
-export interface OverviewOutput {
-	[collection: string]: {
-		[field: string]: fieldOverviewOutput;
-	};
+interface FieldOverview {
+	type: string;
+	key: 'system' | 'user';
 }
 
 export const schema = defineTool<z.infer<typeof ValidateSchema>>({
 	name: 'schema',
 	admin: true,
-	description:
-		'Manage Directus system schema elements such as collections, fields, and relations, or retrieve an overview snapshot of the current schema configuration.\n\n### 🧱 Types\n• `collection` – Represents entries from `directus_collections`\n• `field` – Represents field definitions in `directus_fields`\n• `relation` – Represents data model relations via `directus_relations`\n\n### ⚙️ Actions\n• `create` – Add new schema definitions (e.g., a new field or relation)\n• `read` – Fetch one or more schema items using keys or filters\n• `update` – Modify existing schema entries by key or query\n• `delete` – Remove schema entries using keys\n• `overview` – Return a full schema snapshot across collections, fields, and relations\n\n### 📘 Usage Details\n- CRUD operations are handled via the `ItemsService` for the corresponding system collection based on `type`\n- The `overview` action bypasses the ItemsService and returns a pre-processed summary using `getSnapshot()`\n- `data` can be a single object or an array (for create/update)\n- `keys` can be one or more item IDs (primary keys)\n- `filter`, `sort`, `limit`, and `offset` follow standard Directus query conventions\n\n### 🔍 Overview Snapshot\nThe `overview` action returns an object with the following structure:\n```json\n{\n  "collections": ["articles", "categories", ...],\n  "fields": [\n    {\n      "name": "title",\n      "collection": "articles",\n      "type": "string",\n      "meta": { "required": true, "readonly": false }\n    }\n  ],\n  "relations": [\n    {\n      "field": "category",\n      "collection": "articles",\n      "type": "many_to_one"\n    }\n  ]\n}\n```\n\nThis is useful for tooling that needs a real-time schema map (e.g., for custom form builders or DX automation).',
+	description: schemaToolPrompt,
 	inputSchema: InputSchema,
 	validateSchema: ValidateSchema,
 	async handler({ args, schema, accountability, sanitizedQuery }) {
-		if (args.type !== 'overview') {
-			let collection = 'directus_collections';
-
-			if (args.type === 'field') {
-				collection = 'directus_fields';
-			} else if (args.type === 'relation') {
-				collection = 'directus_relations';
-			}
-
-			const service = new ItemsService(collection, {
-				schema,
-				accountability,
-			});
-
-			if (args.action === 'create') {
-				const data = toArray(args.data);
-
-				const savedKeys = await service.createMany(data);
-
-				const result = await service.readMany(savedKeys, sanitizedQuery);
-
-				return {
-					type: 'text',
-					data: result || null,
-				};
-			}
-
-			if (args.action === 'read') {
-				let result = null;
-
-				if (args.keys) {
-					result = await service.readMany(args.keys, sanitizedQuery);
-				} else {
-					result = await service.readByQuery(sanitizedQuery);
-				}
-
-				return {
-					type: 'text',
-					data: result,
-				};
-			}
-
-			if (args.action === 'update') {
-				let updatedKeys: PrimaryKey[] = [];
-
-				if (Array.isArray(args.data)) {
-					updatedKeys = await service.updateBatch(args.data);
-				} else if (args.keys) {
-					updatedKeys = await service.updateMany(args.keys, args.data);
-				} else {
-					updatedKeys = await service.updateByQuery(sanitizedQuery, args.data);
-				}
-
-				const result = await service.readMany(updatedKeys, sanitizedQuery);
-
-				return {
-					type: 'text',
-					data: result,
-				};
-			}
-
-			if (args.action === 'delete') {
-				const deletedKeys = await service.deleteMany(args.keys);
-
-				return {
-					type: 'text',
-					data: deletedKeys,
-				};
-			}
-
-			throw new Error('Invalid type.');
+		switch (args.type) {
+			case 'overview':
+				return await handleOverview();
+			case 'collection':
+				return await handleCollectionOperation(args, schema, accountability, sanitizedQuery);
+			case 'field':
+				return await handleFieldOperation(args, schema, accountability, sanitizedQuery);
+			case 'relation':
+				return await handleRelationOperation(args, schema, accountability, sanitizedQuery);
+			default:
+				throw new Error(`Invalid type: ${args.type}`);
 		}
 
-		const snapshot = await getSnapshot();
+		// Handler functions
+		async function handleOverview() {
+			const snapshot = await getSnapshot();
+			const overview: OverviewOutput = {};
 
-		const overview: OverviewOutput = {};
+			snapshot.fields.forEach((field) => {
+				if (field.type === 'alias' && field.meta?.special?.includes('no-data')) return;
 
-		const relations: { [collection: string]: SnapshotRelation } = {};
+				if (!overview[field.collection]) {
+					overview[field.collection] = {};
+				}
 
-		snapshot.relations.forEach((relation) => {
-			relations[relation.collection] = relation;
-		});
-
-		snapshot.fields.forEach((field) => {
-			// Skip UI-only fields
-			if (field.type === 'alias' && field.meta?.special?.includes('no-data')) return;
-
-			if (!overview[field.collection]) {
-				overview[field.collection] = {};
-			}
-
-			const fieldOverview: fieldOverviewOutput = {
-				name: field.field,
-				type: field.type,
-			};
-
-			if (field.schema?.is_primary_key) {
-				fieldOverview.primary_key = field.schema?.is_primary_key;
-			}
-
-			if (field.meta.required) {
-				fieldOverview.required = field.meta.required;
-			}
-
-			if (field.meta.readonly) {
-				fieldOverview.readonly = field.meta.readonly;
-			}
-
-			if (field.meta.note) {
-				fieldOverview.note = field.meta.note;
-			}
-
-			if (field.meta.interface) {
-				fieldOverview.interface = {
-					type: field.meta.interface,
+				const fieldOverview: FieldOverview = {
+					type: field.type,
+					key:
+						field.meta?.special?.includes('user-created') || field.meta?.special?.includes('date-created')
+							? 'system'
+							: 'user',
 				};
 
-				if (field.meta.options?.['choices']) {
-					fieldOverview.interface.choices = field.meta.options['choices'];
-				}
+				overview[field.collection]![field.field] = fieldOverview;
+			});
+
+			return {
+				type: 'text',
+				data: overview,
+			};
+		}
+
+		async function handleCollectionOperation(args: any, schema: any, accountability: any, sanitizedQuery: any) {
+			const service = new CollectionsService({ schema, accountability });
+
+			switch (args.action) {
+				case 'create':
+					return await createCollections(args, service, schema, accountability);
+				case 'read':
+					return args.keys
+						? { type: 'text', data: await service.readMany(args.keys) }
+						: { type: 'text', data: await service.readByQuery(sanitizedQuery || {}) };
+				case 'update':
+					const keys = args.keys || [args.data.collection];
+					return { type: 'text', data: await service.updateMany(keys, args.data) };
+				case 'delete':
+					await service.deleteMany(args.keys);
+					return { type: 'text', data: args.keys };
+				default:
+					throw new Error(`Invalid action: ${args.action}`);
 			}
+		}
 
-			const relation = relations[field.collection] as SnapshotRelation | undefined;
+		async function handleFieldOperation(args: any, schema: any, accountability: any, sanitizedQuery: any) {
+			const service = new FieldsService({ schema, accountability });
 
-			if (field.meta?.special && relation) {
-				let type;
+			switch (args.action) {
+				case 'create':
+					const data = toArray(args.data);
+					const results = [];
 
-				if (field.meta.special.includes('m2o') || field.meta.special.includes('file')) {
-					type = 'm2o';
-				} else if (field.meta.special.includes('o2m')) {
-					type = 'o2m';
-				} else if (field.meta.special.includes('m2m') || field.meta.special.includes('files')) {
-					type = 'm2m';
-				} else if (field.meta.special.includes('m2a')) {
-					type = 'm2a';
-				}
-
-				if (type) {
-					let relatedCollections: string[] = [];
-
-					if (relation.related_collection) {
-						relatedCollections.push(relation.related_collection);
-					} else if (type === 'm2a' && relation.meta.one_allowed_collections) {
-						relatedCollections = relation.meta.one_allowed_collections;
+					for (const item of data) {
+						await service.createField(item.collection, item);
+						results.push(item);
 					}
 
-					fieldOverview.relation = {
-						type,
-						related_collections: relatedCollections,
-					};
+					return { type: 'text', data: results };
+				case 'read':
+					return args.keys
+						? { type: 'text', data: await service.readAll(args.keys) }
+						: { type: 'text', data: await service.readAll() };
+				case 'update':
+					return { type: 'text', data: await service.updateField(args.data.collection, args.data) };
+				case 'delete':
+					for (const key of args.keys) {
+						await service.deleteField(key.collection, key.field);
+					}
+
+					return { type: 'text', data: args.keys };
+				default:
+					throw new Error(`Invalid action: ${args.action}`);
+			}
+		}
+
+		async function handleRelationOperation(args: any, schema: any, accountability: any, sanitizedQuery: any) {
+			const service = new RelationsService({ schema, accountability });
+
+			switch (args.action) {
+				case 'create':
+					const data = toArray(args.data);
+					const results = [];
+
+					for (const item of data) {
+						await service.createOne(item);
+						results.push(item);
+					}
+
+					return { type: 'text', data: results };
+				case 'read':
+					return args.keys
+						? { type: 'text', data: await service.readMany(args.keys) }
+						: { type: 'text', data: await service.readByQuery(sanitizedQuery || {}) };
+				case 'update':
+					const keys = args.keys || [args.data.id];
+					return { type: 'text', data: await service.updateMany(keys, args.data) };
+				case 'delete':
+					await service.deleteMany(args.keys);
+					return { type: 'text', data: args.keys };
+				default:
+					throw new Error(`Invalid action: ${args.action}`);
+			}
+		}
+
+		async function createCollections(args: any, service: any, schema: any, accountability: any) {
+			const data = toArray(args.data);
+			const results = [];
+			const allRelations: any[] = [];
+
+			for (const item of data) {
+				const collectionData = item as any;
+				const { fields: userFields = [], ...collectionInfo } = collectionData;
+
+				// Get system fields config from args
+				const systemFieldsConfig = (args as any).options?.systemFields || {};
+
+				// Generate system fields and relations
+				const { fields: systemFields, relations: systemRelations } = getSystemFields(
+					systemFieldsConfig,
+					collectionData.collection,
+				);
+
+				// Combine user fields with system fields
+				const allFields = [...userFields, ...systemFields];
+
+				// Create collection with all fields
+				const collectionWithFields = {
+					...collectionInfo,
+					fields: allFields,
+					meta: {
+						...collectionInfo.meta,
+						// Set archive settings if status field is enabled
+						...(systemFields.find((f) => f.meta?.interface === 'select-dropdown' && f.meta?.options?.choices) && {
+							archive_field: systemFields.find((f) => f.meta?.interface === 'select-dropdown')?.field,
+							archive_value: 'archived',
+							unarchive_value: 'draft',
+						}),
+						// Set sort field if sort field is enabled
+						...(systemFields.find((f) => f.type === 'integer' && f.meta?.hidden) && {
+							sort_field: systemFields.find((f) => f.type === 'integer' && f.meta?.hidden)?.field,
+						}),
+					},
+				};
+
+				const savedKey = await service.createOne(collectionWithFields);
+				const result = await service.readMany([savedKey]);
+				results.push(...(result || []));
+
+				// Collect relations to create after collections
+				allRelations.push(...systemRelations);
+			}
+
+			// Create relations for user tracking fields
+			if (allRelations.length > 0) {
+				// Get fresh schema after collections have been created - this bypasses cache
+				const freshSchema = await getSchema({ bypassCache: true });
+				const relationsService = new RelationsService({ schema: freshSchema, accountability });
+
+				for (const relation of allRelations) {
+					await relationsService.createOne(relation);
 				}
 			}
 
-			overview[field.collection]![field.field] = fieldOverview;
-		});
-
-		return {
-			type: 'text',
-			data: overview,
-		};
+			return {
+				type: 'text',
+				data: results,
+			};
+		}
 	},
 });
