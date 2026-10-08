@@ -24,6 +24,9 @@ export class EditableElement {
 	disabled = false;
 	onSaved: EditableElementOptions['onSaved'] = undefined;
 
+	/** Text shown before a preview replaced it, so a cancelled edit can restore it */
+	private previewOriginal: string | null = null;
+
 	private boundMouseenter?: (e: MouseEvent) => void;
 	private boundMouseleave?: (e: MouseEvent) => void;
 
@@ -119,6 +122,37 @@ export class EditableElement {
 
 		if (this.overlayElement) this.overlayElement.setCustomClass(customClass);
 		else this.customClass = customClass;
+	}
+
+	/**
+	 * Shows an unsaved value in place. Only plain text leaves are touched, and the existing text node
+	 * is updated rather than replaced so the site's framework keeps control of it.
+	 */
+	preview(value: unknown) {
+		const textNode = this.getTextNode();
+		if (!textNode) return;
+
+		if (value === undefined) {
+			if (this.previewOriginal !== null) textNode.nodeValue = this.previewOriginal;
+			this.previewOriginal = null;
+			return;
+		}
+
+		if (typeof value !== 'string' && typeof value !== 'number') return;
+
+		if (this.previewOriginal === null) this.previewOriginal = textNode.nodeValue ?? '';
+		textNode.nodeValue = String(value);
+	}
+
+	/** Keeps the previewed text when the save lands, since the site's re-render will show the same value */
+	clearPreview() {
+		this.previewOriginal = null;
+	}
+
+	private getTextNode() {
+		const nodes = this.element.childNodes;
+		if (nodes.length !== 1 || nodes[0]!.nodeType !== Node.TEXT_NODE) return null;
+		return nodes[0] as Text;
 	}
 
 	removeHoverListener() {

@@ -5,6 +5,7 @@ import { ListStore } from './list-store.ts';
 import type {
 	ConfirmData,
 	HighlightElementData,
+	PreviewData,
 	ReceiveData,
 	SavedData,
 	SelectRowData,
@@ -75,6 +76,7 @@ export class DirectusFrame {
 		if (action === 'saved') this.receiveSaved(data);
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
 		if (action === 'selectRow') ListStore.selectRow(data as SelectRowData);
+		if (action === 'preview') EditableStore.preview(data as PreviewData);
 	}
 
 	receiveConfirm() {
@@ -115,6 +117,8 @@ export class DirectusFrame {
 
 	private receiveSaved(data: unknown) {
 		const { key = '', collection = '', item = null, payload = {} } = data as SavedData;
+
+		EditableStore.clearPreview(collection, item);
 
 		const storeItem = EditableStore.getItemByKey(key) ?? ListStore.getItemByKey(key);
 

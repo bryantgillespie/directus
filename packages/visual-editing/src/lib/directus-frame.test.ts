@@ -15,6 +15,8 @@ vi.mock('./editable-store.ts', () => ({
 		removeItems: vi.fn(),
 		highlightItems: vi.fn(),
 		highlightElement: vi.fn(),
+		preview: vi.fn(),
+		clearPreview: vi.fn(),
 	},
 }));
 

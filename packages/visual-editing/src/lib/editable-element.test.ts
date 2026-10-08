@@ -293,3 +293,54 @@ describe('EditableElement', () => {
 		});
 	});
 });
+
+describe('EditableElement preview', () => {
+	beforeEach(() => {
+		document.body.innerHTML = '';
+	});
+
+	it('updates the existing text node and restores it when the preview is cleared', () => {
+		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['title'] });
+		el.textContent = 'Original';
+		const textNode = el.firstChild;
+
+		const item = new EditableElement(el);
+
+		item.preview('Edited');
+		expect(el.textContent).toBe('Edited');
+		expect(el.firstChild).toBe(textNode);
+
+		item.preview(undefined);
+		expect(el.textContent).toBe('Original');
+	});
+
+	it('keeps the previewed text after a save', () => {
+		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['title'] });
+		el.textContent = 'Original';
+
+		const item = new EditableElement(el);
+		item.preview('Edited');
+		item.clearPreview();
+		item.preview(undefined);
+
+		expect(el.textContent).toBe('Edited');
+	});
+
+	it('leaves elements with child elements alone', () => {
+		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['body'] });
+		el.innerHTML = '<p>Rich</p>';
+
+		new EditableElement(el).preview('Edited');
+
+		expect(el.innerHTML).toBe('<p>Rich</p>');
+	});
+
+	it('ignores non-text values', () => {
+		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['title'] });
+		el.textContent = 'Original';
+
+		new EditableElement(el).preview({ nested: true });
+
+		expect(el.textContent).toBe('Original');
+	});
+});

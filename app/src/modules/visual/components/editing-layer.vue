@@ -10,6 +10,7 @@ import type {
 	EditConfig,
 	HighlightElementData,
 	ListData,
+	PreviewData,
 	SavedData,
 	SelectRowData,
 	SendAction,
@@ -62,17 +63,26 @@ const {
 	position,
 	isNew,
 	edits,
+	saving,
 	editOverlayActive,
 	itemRoute,
 	hidePopoverArrow,
 	onClickEdit,
 } = useItemWithEdits();
 
-const { sendSaved, sendHighlightElement, sendSelectRow } = useWebsiteFrame({ onClickEdit });
+const { sendSaved, sendHighlightElement, sendSelectRow, sendPreview } = useWebsiteFrame({ onClickEdit });
 
 defineExpose({ sendSaved, sendSelectRow });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
+
+// Skips the empty preview that follows a save, so the site keeps showing the new value until it re-renders
+function onPreview(changes: Record<string, any>) {
+	if (saving.value || Object.keys(edits.value).length > 0) return;
+	if (!collection.value || !primaryKey.value) return;
+
+	sendPreview({ collection: collection.value, item: primaryKey.value, changes: JSON.parse(JSON.stringify(changes)) });
+}
 
 // Clear highlight when edit overlay closes
 watch(editOverlayActive, (isActive) => {
@@ -128,7 +138,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		},
 	);
 
-	return { sendSaved, sendHighlightElement, sendSelectRow };
+	return { sendSaved, sendHighlightElement, sendSelectRow, sendPreview };
 
 	function receiveNavigation(data: unknown) {
 		const { url, title } = data as NavigationData;
@@ -223,6 +233,10 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	function sendHighlightElement(data: HighlightElementData) {
 		send('highlightElement', data);
+	}
+
+	function sendPreview(data: PreviewData) {
+		send('preview', data);
 	}
 
 	function sendSelectRow(data: SelectRowData) {
@@ -327,6 +341,7 @@ function useItemWithEdits() {
 		position,
 		isNew,
 		edits,
+		saving,
 		editOverlayActive,
 		itemRoute,
 		hidePopoverArrow,
@@ -514,6 +529,7 @@ function useItemWithEdits() {
 			apply-shortcut="meta+s"
 			prevent-cancel-with-edits
 			@input="(value: any) => (edits = value)"
+			@preview="onPreview"
 		>
 			<template #popover-activator>
 				<div

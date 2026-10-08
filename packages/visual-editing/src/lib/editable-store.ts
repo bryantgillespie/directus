@@ -1,4 +1,6 @@
+import type { PrimaryKey } from '@directus/types';
 import { EditableElement } from './editable-element.ts';
+import type { PreviewData } from './types/index.ts';
 
 export class EditableStore {
 	private static items: EditableElement[] = [];
@@ -74,6 +76,23 @@ export class EditableStore {
 		});
 
 		EditableStore.items = EditableStore.items.filter((item) => !items.includes(item));
+	}
+
+	static preview({ collection, item, changes }: PreviewData) {
+		EditableStore.items.forEach((element) => {
+			const { editConfig } = element;
+			if (editConfig.collection !== collection || String(editConfig.item) !== String(item)) return;
+			if (editConfig.fields?.length !== 1) return;
+
+			element.preview(changes[editConfig.fields[0]!]);
+		});
+	}
+
+	static clearPreview(collection: string, item: PrimaryKey | null) {
+		EditableStore.items.forEach((element) => {
+			const { editConfig } = element;
+			if (editConfig.collection === collection && String(editConfig.item) === String(item)) element.clearPreview();
+		});
 	}
 
 	static removeDetached() {

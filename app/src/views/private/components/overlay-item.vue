@@ -69,6 +69,8 @@ export interface OverlayItemProps {
 export interface OverlayItemEmits {
 	'update:active': [value: boolean];
 	input: [value: Record<string, any>];
+	/** Unsaved edits as they change, for live previews */
+	preview: [value: Record<string, any>];
 }
 
 const props = withDefaults(defineProps<OverlayItemProps>(), {
@@ -96,6 +98,8 @@ const { internalActive } = useActiveState();
 const { junctionFieldInfo, relatedCollection, relatedCollectionInfo, relatedPrimaryKeyField } = useRelation();
 
 const { internalEdits, loading, initialValues, refresh, refreshSignal } = useItem();
+
+watch(internalEdits, (edits) => emit('preview', edits), { deep: true });
 
 provideRefreshSignal(refreshSignal);
 

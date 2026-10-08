@@ -67,6 +67,13 @@ export type ListData = ListConfig & {
 	parent: { key: string; row: string } | null;
 };
 
+/** Unsaved field values from the open edit form, for showing changes before they're saved */
+export type PreviewData = {
+	collection: string;
+	item: PrimaryKey;
+	changes: Record<string, unknown>;
+};
+
 export type SelectRowData = { key: string; row: string } | null;
 
 export type ReceiveAction =
@@ -84,4 +91,5 @@ export type SendAction =
 	| 'showEditableElements'
 	| 'saved'
 	| 'highlightElement'
-	| 'selectRow';
+	| 'selectRow'
+	| 'preview';

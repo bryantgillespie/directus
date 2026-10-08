@@ -12,4 +12,5 @@ export type {
 	ListConfig,
 	ListData,
 	SelectRowData,
+	PreviewData,
 } from './lib/types/directus.ts';
