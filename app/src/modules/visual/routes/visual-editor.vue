@@ -21,7 +21,9 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
+import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockOutline from '@/modules/visual/components/block-outline.vue';
+import BlockPalette from '@/modules/visual/components/block-palette.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
@@ -29,6 +31,7 @@ import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-edi
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
+import { useCollectionsStore } from '@/stores/collections';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -37,6 +40,7 @@ import LivePreview from '@/views/private/components/live-preview.vue';
 import ModuleBar from '@/views/private/components/module-bar.vue';
 import NotificationDialogs from '@/views/private/components/notification-dialogs.vue';
 import NotificationsGroup from '@/views/private/components/notifications-group.vue';
+import OverlayItem from '@/views/private/components/overlay-item.vue';
 import PrivateViewDrawer from '@/views/private/private-view/components/private-view-drawer.vue';
 import { SIDEBAR_DEFAULT_SIZE, SIDEBAR_MIN_SIZE } from '@/views/private/private-view/stores/sidebar';
 
@@ -48,6 +52,7 @@ const { dynamicUrl, invalidUrl } = defineProps<{
 const { t } = useI18n();
 const router = useRouter();
 const serverStore = useServerStore();
+const collectionsStore = useCollectionsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
 
@@ -56,7 +61,10 @@ useHead({ title: t('visual_editor') });
 const moduleBarOpen = ref(true);
 const showEditableElements = ref(false);
 
-const chosenSidebarTab = ref<'blocks' | 'ai' | null>(null);
+type LeftTab = 'blocks' | 'outline' | 'ai';
+
+const chosenLeftTab = ref<LeftTab | null>(null);
+const leftCollapsed = useLocalStorage('visual-editor-left-panel-collapsed', false);
 
 const { sidebarSize, sidebarCollapsed, splitterCollapsed, mobileDrawerOpen, aiButtonHovering } = useAiSidebar(isMobile);
 
@@ -79,22 +87,121 @@ const blocks = useBlockLists({
 		editingLayer.value?.sendSaved({ key: list.key, collection: list.collection, item: list.item, payload: {} }),
 });
 
-const hasSidebar = computed(() => serverStore.info.ai_enabled || blocks.lists.value.length > 0);
+const hasBlocks = computed(() => blocks.lists.value.length > 0);
+const hasSidebar = computed(() => serverStore.info.ai_enabled || hasBlocks.value);
 
-const sidebarTab = computed(() => {
-	if (!serverStore.info.ai_enabled) return 'blocks';
-	if (blocks.lists.value.length === 0) return 'ai';
-	return chosenSidebarTab.value ?? 'blocks';
+const leftTabs = computed(() => {
+	const tabs: { value: LeftTab; icon: string; label: string }[] = [];
+
+	if (hasBlocks.value) {
+		tabs.push({ value: 'blocks', icon: 'add_box', label: t('visual_editor_blocks') });
+		tabs.push({ value: 'outline', icon: 'account_tree', label: t('visual_editor_outline') });
+	}
+
+	if (serverStore.info.ai_enabled) tabs.push({ value: 'ai', icon: 'magic_button', label: t('ai_assistant') });
+
+	return tabs;
 });
 
-function toggleSidebarTab(tab: 'blocks' | 'ai') {
-	if (!sidebarCollapsed.value && sidebarTab.value === tab) {
-		sidebarCollapsed.value = true;
+const leftTab = computed(() => {
+	const available = leftTabs.value.map((tab) => tab.value);
+	if (chosenLeftTab.value && available.includes(chosenLeftTab.value)) return chosenLeftTab.value;
+	return available[0] === 'blocks' ? 'outline' : (available[0] ?? null);
+});
+
+function toggleLeftTab(tab: LeftTab) {
+	if (!leftCollapsed.value && leftTab.value === tab) {
+		leftCollapsed.value = true;
 		return;
 	}
 
-	chosenSidebarTab.value = tab;
-	sidebarCollapsed.value = false;
+	chosenLeftTab.value = tab;
+	leftCollapsed.value = false;
+}
+
+const rootList = computed(() => blocks.lists.value.find((list) => !list.parent) ?? null);
+
+const selectedList = computed(() => {
+	const selected = blocks.selected.value;
+	return selected ? (blocks.lists.value.find((list) => list.key === selected.key) ?? null) : null;
+});
+
+const paletteList = computed(() => selectedList.value ?? rootList.value);
+
+/** What the fields panel edits: the selected block, or the page when nothing is selected */
+const fieldsTarget = computed(() => {
+	const selected = blocks.selected.value;
+	const list = selectedList.value;
+
+	if (selected && list) {
+		const info = blocks.rowInfo.value[`${list.key}:${selected.row}`];
+		if (!info) return null;
+
+		const parentList = list.parent && blocks.lists.value.find((candidate) => candidate.key === list.parent!.key);
+		const parentTitle = parentList ? blocks.rowInfo.value[`${parentList.key}:${list.parent!.row}`]?.label : null;
+
+		return {
+			collection: info.collection,
+			primaryKey: info.item,
+			title: info.label,
+			parentTitle: parentTitle ?? dynamicDisplay.value ?? collectionsStore.getCollection(list.collection)?.name,
+			save: (edits: Record<string, any>) => blocks.updateRow(list, selected.row, edits),
+			back: () => (parentList ? onSelectRow(parentList, list.parent!.row) : clearSelection()),
+		};
+	}
+
+	const root = rootList.value;
+	if (!root) return null;
+
+	return {
+		collection: root.collection,
+		primaryKey: root.item,
+		title: dynamicDisplay.value ?? collectionsStore.getCollection(root.collection)?.name ?? root.collection,
+		parentTitle: null,
+		save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
+		back: () => {},
+	};
+});
+
+function onFieldsPreview(changes: Record<string, any>) {
+	const target = fieldsTarget.value;
+	if (!target) return;
+
+	editingLayer.value?.sendPreview({
+		collection: target.collection,
+		item: target.primaryKey,
+		changes: JSON.parse(JSON.stringify(changes)),
+	});
+}
+
+function clearSelection() {
+	blocks.selected.value = null;
+	editingLayer.value?.sendSelectRow(null);
+}
+
+const creating = ref<{ list: ListData; collection: string } | null>(null);
+
+const creatingActive = computed({
+	get: () => creating.value !== null,
+	set: (active) => {
+		if (!active) creating.value = null;
+	},
+});
+
+function onAdd(list: ListData, collection: string) {
+	creating.value = { list, collection };
+}
+
+function onCreated(edits: Record<string, any>) {
+	if (!creating.value) return;
+
+	const { list, collection } = creating.value;
+	const selected = blocks.selected.value;
+	const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
+	const index = selectedIndex === -1 ? list.rows.length : selectedIndex + 1;
+
+	blocks.insert(list, collection, edits, index);
+	creating.value = null;
 }
 
 function onSiteLists(lists: ListData[]) {
@@ -251,8 +358,8 @@ function useAiSidebar(isMobile: ComputedRef<boolean>) {
 		if (isMobile.value) {
 			mobileDrawerOpen.value = true;
 		} else {
-			chosenSidebarTab.value = 'ai';
-			sidebarCollapsed.value = false;
+			chosenLeftTab.value = 'ai';
+			leftCollapsed.value = false;
 		}
 	});
 
@@ -340,7 +447,7 @@ function useVersionSelection() {
 			:single-url-subdued="false"
 			header-expanded
 			:sidebar-size="sidebarSize"
-			:sidebar-collapsed="splitterCollapsed"
+			:sidebar-collapsed="splitterCollapsed || !hasBlocks"
 			:sidebar-disabled="isMobile"
 			hide-refresh-button
 			hide-popup-button
@@ -361,15 +468,6 @@ function useVersionSelection() {
 					@click="showEditableElements = !showEditableElements"
 				>
 					<VIcon name="edit" outline />
-				</LivePreviewHeaderButton>
-
-				<LivePreviewHeaderButton
-					v-if="!isMobile && blocks.lists.value.length"
-					v-tooltip.bottom.end="$t('toggle_blocks_outline')"
-					:active="!sidebarCollapsed && sidebarTab === 'blocks'"
-					@click="toggleSidebarTab('blocks')"
-				>
-					<VIcon name="account_tree" outline />
 				</LivePreviewHeaderButton>
 			</template>
 
@@ -401,32 +499,87 @@ function useVersionSelection() {
 					v-if="serverStore.info.ai_enabled"
 					ref="ai-button"
 					v-tooltip.bottom.start="$t('ai_assistant')"
-					:active="isMobile ? mobileDrawerOpen : !sidebarCollapsed && sidebarTab === 'ai'"
-					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : toggleSidebarTab('ai')"
+					:active="isMobile ? mobileDrawerOpen : !leftCollapsed && leftTab === 'ai'"
+					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : toggleLeftTab('ai')"
 				>
 					<AiMagicButton class="ai-magic-button" :animate="aiButtonHovering" />
 				</LivePreviewHeaderButton>
+
+				<LivePreviewHeaderButton
+					v-if="!isMobile && hasBlocks"
+					v-tooltip.bottom.start="$t('toggle_fields_panel')"
+					:active="!sidebarCollapsed"
+					@click="sidebarCollapsed = !sidebarCollapsed"
+				>
+					<VIcon :name="sidebarCollapsed ? 'right_panel_open' : 'right_panel_close'" outline />
+				</LivePreviewHeaderButton>
+			</template>
+
+			<template v-if="hasSidebar && !isMobile" #start-sidebar>
+				<nav class="rail">
+					<button
+						v-for="tab in leftTabs"
+						:key="tab.value"
+						v-tooltip.right="tab.label"
+						type="button"
+						class="rail-button"
+						:class="{ active: !leftCollapsed && leftTab === tab.value }"
+						@click="toggleLeftTab(tab.value)"
+					>
+						<VIcon :name="tab.icon" outline />
+					</button>
+				</nav>
+
+				<div v-show="!leftCollapsed" class="left-panel">
+					<template v-if="leftTab === 'blocks' || leftTab === 'outline'">
+						<div class="panel-title">{{ leftTabs.find((tab) => tab.value === leftTab)?.label }}</div>
+
+						<div class="panel-content">
+							<BlockPalette
+								v-if="leftTab === 'blocks'"
+								:list="paletteList"
+								:selected-row="selectedList ? blocks.selected.value!.row : null"
+								:row-info="blocks.rowInfo.value"
+								:saving="blocks.saving.value"
+								:get-schema="blocks.getSchema"
+								:get-list-label="blocks.getListLabel"
+								@add="onAdd"
+							/>
+
+							<BlockOutline
+								v-else
+								:lists="blocks.lists.value"
+								:row-info="blocks.rowInfo.value"
+								:selected="blocks.selected.value"
+								:saving="blocks.saving.value"
+								:get-schema="blocks.getSchema"
+								:get-list-label="blocks.getListLabel"
+								@select="onSelectRow"
+								@reorder="onOutlineReorder"
+								@remove="onRemoveRequest"
+								@hover="onOutlineHover"
+								@add="onAdd"
+							/>
+						</div>
+					</template>
+
+					<div v-show="leftTab === 'ai'" id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
+				</div>
 			</template>
 
 			<template v-if="hasSidebar" #sidebar>
 				<div class="sidebar-outlet sidebar-border">
-					<aside v-if="sidebarTab === 'blocks'" class="blocks-sidebar">
-						<BlockOutline
-							:lists="blocks.lists.value"
-							:row-info="blocks.rowInfo.value"
-							:selected="blocks.selected.value"
-							:saving="blocks.saving.value"
-							:get-schema="blocks.getSchema"
-							:get-list-label="blocks.getListLabel"
-							@select="onSelectRow"
-							@reorder="onOutlineReorder"
-							@remove="onRemoveRequest"
-							@hover="onOutlineHover"
-							@insert="blocks.insert"
-						/>
-					</aside>
-
-					<div v-show="sidebarTab === 'ai'" id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
+					<BlockFields
+						v-if="fieldsTarget"
+						:collection="fieldsTarget.collection"
+						:primary-key="fieldsTarget.primaryKey"
+						:title="fieldsTarget.title"
+						:parent-title="fieldsTarget.parentTitle"
+						:saving="blocks.saving.value"
+						@preview="onFieldsPreview"
+						@save="fieldsTarget.save"
+						@back="fieldsTarget.back"
+					/>
 				</div>
 			</template>
 
@@ -464,6 +617,15 @@ function useVersionSelection() {
 
 		<BlockRemoveDialog v-model="removeDialogActive" :label="removingLabel" @confirm="confirmRemove" />
 
+		<OverlayItem
+			v-if="creating"
+			v-model:active="creatingActive"
+			overlay="drawer"
+			:collection="creating.collection"
+			primary-key="+"
+			@input="onCreated"
+		/>
+
 		<Teleport v-if="serverStore.info.ai_enabled" defer :to="teleportTarget">
 			<aside class="ai-sidebar">
 				<AiConversation />
@@ -490,12 +652,57 @@ function useVersionSelection() {
 	border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
 }
 
-.blocks-sidebar {
-	block-size: 100%;
-	overflow-y: auto;
-	padding: var(--sidebar-section-content-padding);
+.rail {
+	display: flex;
+	flex-direction: column;
+	flex-shrink: 0;
+	gap: 4px;
+	padding: 8px 6px;
+	background-color: var(--theme--sidebar--background);
+	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+}
+
+.rail-button {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	inline-size: 36px;
+	block-size: 36px;
+	border-radius: var(--theme--border-radius);
+	color: var(--theme--foreground-subdued);
+	cursor: pointer;
+
+	&:hover {
+		color: var(--theme--foreground);
+		background-color: var(--theme--background-normal);
+	}
+
+	&.active {
+		color: var(--theme--primary);
+		background-color: var(--theme--primary-background);
+	}
+}
+
+.left-panel {
+	display: flex;
+	flex-direction: column;
+	flex-shrink: 0;
+	inline-size: 280px;
 	background-color: var(--theme--sidebar--background);
 	font-family: var(--theme--sidebar--font-family);
+	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+}
+
+.panel-title {
+	padding: 12px var(--sidebar-section-content-padding);
+	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
+	font-weight: 600;
+}
+
+.panel-content {
+	flex: 1;
+	overflow-y: auto;
+	padding: var(--sidebar-section-content-padding);
 }
 
 .ai-magic-button {

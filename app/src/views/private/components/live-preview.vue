@@ -588,63 +588,66 @@ function useUrls() {
 			{{ $t('invalid_url_copy') }}
 		</VInfo>
 
-		<SplitPanel
-			v-else-if="hasSidebar"
-			:size="sidebarSize"
-			:collapsed="sidebarCollapsed"
-			:disabled="sidebarDisabled"
-			primary="end"
-			size-unit="px"
-			collapsible
-			:collapsed-size="0"
-			:collapse-threshold="70"
-			:min-size="SIDEBAR_MIN_SIZE"
-			:max-size="540"
-			:snap-points="[SIDEBAR_DEFAULT_SIZE]"
-			:snap-threshold="6"
-			:transition-duration="125"
-			divider-hit-area="4px"
-			class="content-split"
-			@update:size="(size: number) => emit('update:sidebarSize', size)"
-			@update:collapsed="
-				(collapsed: boolean) => {
-					emit('update:sidebarCollapsed', collapsed);
-				}
-			"
-		>
-			<template #start>
-				<div ref="containerEl" class="container">
-					<div class="iframe-view" :style="iframeViewStyle">
-						<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
-							<iframe
-								id="frame"
-								ref="frameEl"
-								:src="frameSrc"
-								:title="$t('live_preview.iframe_title')"
-								@load="onIframeLoad"
-							/>
-							<slot name="overlay" :frame-el :frame-src />
-							<EditingLayer
-								v-if="visualEditingEnabled && !overlayProvided"
-								:frame-el="frameEl"
-								:frame-src="frameSrc"
-								:version="version"
-								:show-editable-elements="showEditableElements"
-								@saved="(data) => emit('saved', data)"
-								@switch-version="onSwitchVersion"
-							/>
+		<div v-else-if="hasSidebar" class="content-split">
+			<slot name="start-sidebar" />
+
+			<SplitPanel
+				:size="sidebarSize"
+				:collapsed="sidebarCollapsed"
+				:disabled="sidebarDisabled"
+				primary="end"
+				size-unit="px"
+				collapsible
+				:collapsed-size="0"
+				:collapse-threshold="70"
+				:min-size="SIDEBAR_MIN_SIZE"
+				:max-size="540"
+				:snap-points="[SIDEBAR_DEFAULT_SIZE]"
+				:snap-threshold="6"
+				:transition-duration="125"
+				divider-hit-area="4px"
+				class="split"
+				@update:size="(size: number) => emit('update:sidebarSize', size)"
+				@update:collapsed="
+					(collapsed: boolean) => {
+						emit('update:sidebarCollapsed', collapsed);
+					}
+				"
+			>
+				<template #start>
+					<div ref="containerEl" class="container">
+						<div class="iframe-view" :style="iframeViewStyle">
+							<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
+								<iframe
+									id="frame"
+									ref="frameEl"
+									:src="frameSrc"
+									:title="$t('live_preview.iframe_title')"
+									@load="onIframeLoad"
+								/>
+								<slot name="overlay" :frame-el :frame-src />
+								<EditingLayer
+									v-if="visualEditingEnabled && !overlayProvided"
+									:frame-el="frameEl"
+									:frame-src="frameSrc"
+									:version="version"
+									:show-editable-elements="showEditableElements"
+									@saved="(data) => emit('saved', data)"
+									@switch-version="onSwitchVersion"
+								/>
+							</div>
 						</div>
+						<slot name="notifications" />
 					</div>
-					<slot name="notifications" />
-				</div>
-			</template>
-			<template #divider>
-				<PrivateViewResizeHandle />
-			</template>
-			<template #end>
-				<slot name="sidebar" />
-			</template>
-		</SplitPanel>
+				</template>
+				<template #divider>
+					<PrivateViewResizeHandle />
+				</template>
+				<template #end>
+					<slot name="sidebar" />
+				</template>
+			</SplitPanel>
+		</div>
 
 		<div v-else ref="containerEl" class="container">
 			<div class="iframe-view" :style="iframeViewStyle">
@@ -822,7 +825,13 @@ function useUrls() {
 	}
 
 	.content-split {
+		display: flex;
 		block-size: calc(100% - var(--preview--header--height));
+
+		.split {
+			flex: 1;
+			min-inline-size: 0;
+		}
 
 		.container {
 			block-size: 100%;

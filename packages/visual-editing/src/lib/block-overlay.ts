@@ -538,8 +538,7 @@ export class BlockOverlay {
 				outline-offset: -1px;
 			}
 			.${p}-zone {
-				background: ${tint(5)};
-				outline: 1px dashed ${tint(70)};
+				outline: 1px dashed ${tint(40)};
 			}
 			.${p}-line {
 				border-radius: 2px;
@@ -611,6 +610,11 @@ export class BlockOverlay {
 			.${BlockOverlay.DRAGGING_CLASS_NAME} * {
 				cursor: grabbing !important;
 				user-select: none !important;
+			}
+			/* Like Puck, only the drop zone, line, and ghost show while dragging */
+			.${BlockOverlay.DRAGGING_CLASS_NAME} .${OverlayManager.CONTAINER_RECT_CLASS_NAME},
+			.${BlockOverlay.DRAGGING_CLASS_NAME} .${p}-selection {
+				display: none !important;
 			}
 		`;
 

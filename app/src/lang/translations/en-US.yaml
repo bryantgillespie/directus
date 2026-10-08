@@ -1203,10 +1203,14 @@ toggle_navigation: Toggle Navigation
 toggle_sidebar: Toggle Sidebar
 toggle_editable_elements: Toggle Editable Elements
 visual_editor_blocks: Blocks
-toggle_blocks_outline: Toggle Blocks Outline
 visual_editor_no_block_lists: No block lists found on this page.
 visual_editor_delete_block: Delete this block?
 visual_editor_drag_block: Drag to move
+visual_editor_insert_into: Adds to the end of {list}
+visual_editor_insert_after: Adds to {list} after "{block}"
+visual_editor_outline: Outline
+visual_editor_fields: Fields
+toggle_fields_panel: Toggle Fields Panel
 visual_editor_delete_block_copy: '"{block}" will be removed from the page. This is saved right away.'
 editing_draft_version: Editing on draft version
 no_url: No URL provided

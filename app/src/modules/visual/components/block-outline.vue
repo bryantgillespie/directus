@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
-import { computed, ref } from 'vue';
+import { computed } from 'vue';
 import type { ListSchema, RowInfo } from '../composables/use-block-lists';
 import BlockOutlineList from './block-outline-list.vue';
 import VNotice from '@/components/v-notice.vue';
-import OverlayItem from '@/views/private/components/overlay-item.vue';
 
-const { lists, selected } = defineProps<{
+const { lists } = defineProps<{
 	lists: ListData[];
 	rowInfo: Record<string, RowInfo>;
 	selected: SelectRowData;
@@ -20,36 +19,12 @@ const emit = defineEmits<{
 	reorder: [list: ListData, rows: string[]];
 	remove: [list: ListData, row: string];
 	hover: [list: ListData | null, row: string | null];
-	insert: [list: ListData, collection: string, edits: Record<string, any>, index: number];
+	add: [list: ListData, collection: string];
 }>();
 
 const rootLists = computed(() =>
 	lists.filter((list) => list.parent === null || !lists.some((l) => l.key === list.parent!.key)),
 );
-
-const creating = ref<{ list: ListData; collection: string } | null>(null);
-
-const creatingActive = computed({
-	get: () => creating.value !== null,
-	set: (active) => {
-		if (!active) creating.value = null;
-	},
-});
-
-function onAdd(list: ListData, collection: string) {
-	creating.value = { list, collection };
-}
-
-function onCreated(edits: Record<string, any>) {
-	if (!creating.value) return;
-
-	const { list, collection } = creating.value;
-	const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
-	const index = selectedIndex === -1 ? list.rows.length : selectedIndex + 1;
-
-	emit('insert', list, collection, edits, index);
-	creating.value = null;
-}
 </script>
 
 <template>
@@ -70,16 +45,7 @@ function onCreated(edits: Record<string, any>) {
 			@reorder="(...args) => emit('reorder', ...args)"
 			@remove="(...args) => emit('remove', ...args)"
 			@hover="(...args) => emit('hover', ...args)"
-			@add="onAdd"
-		/>
-
-		<OverlayItem
-			v-if="creating"
-			v-model:active="creatingActive"
-			overlay="drawer"
-			:collection="creating.collection"
-			primary-key="+"
-			@input="onCreated"
+			@add="(...args) => emit('add', ...args)"
 		/>
 	</div>
 </template>

@@ -78,7 +78,7 @@ const {
 const { sendSaved, sendHighlightElement, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder } =
 	useWebsiteFrame({ onClickEdit });
 
-defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendRowLabels, sendRowOrder });
+defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
 

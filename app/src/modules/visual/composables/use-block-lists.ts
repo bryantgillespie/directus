@@ -21,7 +21,7 @@ export type ListSchema = {
 	allowedCollections: string[];
 };
 
-export type RowInfo = { collection: string; label: string };
+export type RowInfo = { collection: string; item: PrimaryKey; label: string };
 
 const LABEL_FIELDS = ['title', 'name', 'headline', 'label'];
 
@@ -60,6 +60,8 @@ export function useBlockLists({
 		reorder,
 		remove,
 		insert,
+		updateRow,
+		updateItem,
 	};
 
 	function getSchema(list: Pick<ListData, 'collection' | 'field'>): ListSchema | null {
@@ -139,8 +141,11 @@ export function useBlockLists({
 						const collection = schema.type === 'm2a' ? row[schema.collectionField!] : schema.rowCollection;
 						const item = schema.type === 'm2a' ? row[schema.junctionField!] : row;
 
+						const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
+
 						info[rowKey(list, String(row[schema.rowPrimaryKey]))] = {
 							collection,
+							item: item?.[itemPrimaryKey],
 							label: getRowLabel(collection, item),
 						};
 					}
@@ -197,6 +202,38 @@ export function useBlockLists({
 		await save(list, { create: [created], update, delete: [] });
 	}
 
+	async function updateRow(list: ListData, row: string, edits: Record<string, any>) {
+		const schema = getSchema(list)!;
+		const info = rowInfo.value[rowKey(list, row)];
+		if (!info) return false;
+
+		const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(info.collection)?.field ?? 'id';
+
+		const update =
+			schema.type === 'm2a'
+				? { [schema.rowPrimaryKey]: row, [schema.junctionField!]: { [itemPrimaryKey]: info.item, ...edits } }
+				: { [schema.rowPrimaryKey]: row, ...edits };
+
+		return save(list, { create: [], update: [update], delete: [] });
+	}
+
+	/** Saves edits to the item that owns a top-level list, e.g. the page itself */
+	async function updateItem(list: ListData, edits: Record<string, any>) {
+		saving.value = true;
+
+		try {
+			await write(list.collection, list.item, edits);
+			onSaved(list);
+			fetchRowInfo();
+			return true;
+		} catch (error) {
+			unexpectedError(error);
+			return false;
+		} finally {
+			saving.value = false;
+		}
+	}
+
 	/**
 	 * Writes a relational change to the list's parent item. When a version is active and the parent
 	 * isn't versioned (e.g. cards inside a pricing block), the change is nested up through parent lists
@@ -231,20 +268,29 @@ export function useBlockLists({
 				target = parentList;
 			}
 
-			if (version.value && isVersioned(target.collection)) {
-				const versionId = await fetchOrCreateVersionId(target.collection, target.item, version.value.key);
-				await api.post(`/versions/${versionId}/save`, payload);
-			} else {
-				await api.patch(`${getEndpoint(target.collection)}/${encodeURIComponent(target.item)}`, payload);
-			}
-
+			await write(target.collection, target.item, payload);
 			onSaved(list);
+			fetchRowInfo();
 			return true;
 		} catch (error) {
 			unexpectedError(error);
 			return false;
 		} finally {
 			saving.value = false;
+		}
+	}
+
+	async function write(collection: string, item: PrimaryKey, payload: Record<string, any>) {
+		if (!version.value && isVersioned(collection)) {
+			await switchToDraft();
+			await nextTick();
+		}
+
+		if (version.value && isVersioned(collection)) {
+			const versionId = await fetchOrCreateVersionId(collection, item, version.value.key);
+			await api.post(`/versions/${versionId}/save`, payload);
+		} else {
+			await api.patch(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, payload);
 		}
 	}
 
