@@ -1,3 +1,4 @@
+import { BlockOverlay } from './lib/block-overlay.ts';
 import { DirectusFrame } from './lib/directus-frame.ts';
 import { DomObserver } from './lib/dom-observer.ts';
 import { EditableElement } from './lib/editable-element.ts';
@@ -48,14 +49,21 @@ export async function apply({
 	registerLists(options);
 	sendLists();
 
+	BlockOverlay.start({
+		onMove: (data) => directusFrame.send('moveRow', data),
+		onSelect: (data) => directusFrame.send('selectRow', data),
+		onRemove: (data) => directusFrame.send('removeRow', data),
+	});
+
 	ListStore.onRowClick((data) => {
-		ListStore.selectRow(data);
+		BlockOverlay.select(data, false);
 		directusFrame.send('selectRow', data);
 	});
 
 	DomObserver.start(() => {
 		EditableStore.removeDetached();
 		ListStore.removeDetached();
+		BlockOverlay.removeDetached();
 		registerElements(EditableElement.query(undefined), options, false);
 		registerLists(options);
 		sendLists();

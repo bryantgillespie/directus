@@ -13,4 +13,7 @@ export type {
 	ListData,
 	SelectRowData,
 	PreviewData,
+	MoveRowData,
+	RowRef,
+	RowLabelsData,
 } from './lib/types/directus.ts';

@@ -28,6 +28,7 @@ const emit = defineEmits<{
 	reorder: [list: ListData, rows: string[]];
 	remove: [list: ListData, row: string];
 	add: [list: ListData, collection: string];
+	hover: [list: ListData | null, row: string | null];
 }>();
 
 const collectionsStore = useCollectionsStore();
@@ -94,7 +95,13 @@ function isSelected(row: string) {
 		>
 			<template #item="{ element: row }">
 				<div class="row-wrapper">
-					<div class="row" :class="{ selected: isSelected(row) }" @click="emit('select', list, row)">
+					<div
+						class="row"
+						:class="{ selected: isSelected(row) }"
+						@click="emit('select', list, row)"
+						@mouseenter="emit('hover', list, row)"
+						@mouseleave="emit('hover', null, null)"
+					>
 						<VIcon class="drag-handle" name="drag_indicator" small @click.stop />
 						<VIcon :name="getRowIcon(row)" small />
 						<span class="row-label">{{ getRow(row)?.label ?? `#${row}` }}</span>
@@ -124,6 +131,7 @@ function isSelected(row: string) {
 							@reorder="(...args) => emit('reorder', ...args)"
 							@remove="(...args) => emit('remove', ...args)"
 							@add="(...args) => emit('add', ...args)"
+							@hover="(...args) => emit('hover', ...args)"
 						/>
 					</div>
 				</div>

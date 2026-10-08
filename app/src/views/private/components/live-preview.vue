@@ -45,6 +45,7 @@ const {
 	sidebarSize,
 	sidebarCollapsed = true,
 	sidebarDisabled = false,
+	devicePresets = false,
 } = defineProps<{
 	url: string | string[];
 	invalidUrl?: boolean;
@@ -64,6 +65,8 @@ const {
 	sidebarSize?: number;
 	sidebarCollapsed?: boolean;
 	sidebarDisabled?: boolean;
+	/** Mobile, tablet, and desktop buttons with an "Auto" zoom that fits the site to the available space */
+	devicePresets?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -97,6 +100,12 @@ const zoomOptions = [
 	{ text: '200%', value: 2 },
 ];
 
+const devices = [
+	{ icon: 'smartphone', label: 'live_preview.mobile', width: 375 },
+	{ icon: 'tablet', label: 'live_preview.tablet', width: 768 },
+	{ icon: 'desktop_windows', label: 'live_preview.desktop', width: 1280 },
+];
+
 const displayWidth = ref<number>();
 const displayHeight = ref<number>();
 const isRefreshing = ref(false);
@@ -109,9 +118,22 @@ const resizeHandle = ref<HTMLDivElement>();
 const frameEl = ref<HTMLIFrameElement>();
 
 const livePreviewSize = useElementSize(livePreviewEl);
+const containerEl = ref<HTMLElement>();
+const containerSize = useElementSize(containerEl);
+const AUTO_ZOOM_PADDING = 48;
+
+const { autoZoom, zoomModel, zoomItems, zoomLabel, selectDevice } = useDevicePresets();
 
 const iframeViewStyle = computed(() => {
 	const style: CSSProperties = {};
+
+	// The scaled site is positioned by frameBoxStyle instead
+	if (autoZoom.value) {
+		style.display = 'block';
+		style.position = 'relative';
+		style.overflow = 'hidden';
+		return style;
+	}
 
 	if (zoom.value <= 1) {
 		style.placeItems = 'center';
@@ -140,9 +162,79 @@ const iframeViewStyle = computed(() => {
 	return style;
 });
 
+const frameBoxStyle = computed<CSSProperties>(() => {
+	const style: CSSProperties = {
+		inlineSize: width.value ? `${width.value}px` : '100%',
+		blockSize: height.value ? `${height.value}px` : '100%',
+		resize: fullscreen.value || autoZoom.value ? 'none' : 'both',
+		transform: `scale(${zoom.value})`,
+		transformOrigin: zoom.value >= 1 ? 'top left' : 'center center',
+	};
+
+	if (autoZoom.value && width.value) {
+		style.position = 'absolute';
+		style.insetBlockStart = `${AUTO_ZOOM_PADDING / 2}px`;
+		style.insetInlineStart = `${Math.max(0, (containerSize.width.value - width.value * zoom.value) / 2)}px`;
+		style.transformOrigin = 'top left';
+	}
+
+	return style;
+});
+
 const fullscreen = computed(() => {
 	return width.value === undefined && height.value === undefined;
 });
+
+function useDevicePresets() {
+	const autoZoom = ref(false);
+
+	if (devicePresets) {
+		width.value = 1280;
+		autoZoom.value = true;
+	}
+
+	// Scale the chosen device width down to fit, and stretch its height to fill the space
+	watch([autoZoom, width, () => containerSize.width.value, () => containerSize.height.value], () => {
+		if (!autoZoom.value || !width.value) return;
+
+		const availableWidth = containerSize.width.value - AUTO_ZOOM_PADDING;
+		const availableHeight = containerSize.height.value - AUTO_ZOOM_PADDING;
+		if (availableWidth <= 0 || availableHeight <= 0) return;
+
+		zoom.value = Math.min(1, availableWidth / width.value);
+		height.value = Math.floor(availableHeight / zoom.value);
+	});
+
+	const zoomItems = computed(() => [{ text: t('live_preview.auto'), value: 'auto' }, ...zoomOptions]);
+
+	const zoomModel = computed<number | 'auto'>({
+		get: () => (autoZoom.value ? 'auto' : zoom.value),
+		set: (value) => {
+			autoZoom.value = value === 'auto';
+			if (value !== 'auto') zoom.value = value;
+		},
+	});
+
+	const zoomLabel = computed(() => {
+		const percentage = `${Math.round(zoom.value * 100)}%`;
+		return autoZoom.value ? `${percentage} (${t('live_preview.auto')})` : percentage;
+	});
+
+	return { autoZoom, zoomModel, zoomItems, zoomLabel, selectDevice };
+
+	function selectDevice(deviceWidth: number | undefined) {
+		if (deviceWidth === undefined) {
+			width.value = undefined;
+			height.value = undefined;
+			zoom.value = 1;
+			autoZoom.value = false;
+			return;
+		}
+
+		width.value = deviceWidth;
+		autoZoom.value = true;
+	}
+}
 
 function toggleFullscreen() {
 	if (fullscreen.value) {
@@ -423,7 +515,36 @@ function useUrls() {
 
 			<div class="spacer" />
 
-			<div v-if="frameSrc && !invalidUrl" class="dimensions" :class="{ disabled: fullscreen }">
+			<div v-if="devicePresets && frameSrc && !invalidUrl" class="device-presets">
+				<LivePreviewHeaderButton
+					v-for="device in devices"
+					:key="device.width"
+					v-tooltip.bottom="$t(device.label)"
+					:active="width === device.width"
+					@click="selectDevice(device.width)"
+				>
+					<VIcon :name="device.icon" />
+				</LivePreviewHeaderButton>
+
+				<LivePreviewHeaderButton
+					v-tooltip.bottom="$t('live_preview.full_size')"
+					:active="fullscreen"
+					@click="selectDevice(undefined)"
+				>
+					<VIcon name="fit_screen" />
+				</LivePreviewHeaderButton>
+
+				<VSelect v-model="zoomModel" :items="zoomItems" :disabled="fullscreen" :attached="false" show-arrow>
+					<template #preview="{ toggle, active }">
+						<button type="button" :disabled="fullscreen" :aria-pressed="active" class="zoom-select" @click="toggle">
+							<span>{{ zoomLabel }}</span>
+							<VIcon small name="arrow_drop_down" :class="{ active }" />
+						</button>
+					</template>
+				</VSelect>
+			</div>
+
+			<div v-else-if="frameSrc && !invalidUrl" class="dimensions" :class="{ disabled: fullscreen }">
 				<input
 					:value="displayWidth"
 					class="width"
@@ -448,6 +569,7 @@ function useUrls() {
 				</VSelect>
 			</div>
 			<LivePreviewHeaderButton
+				v-if="!devicePresets"
 				v-tooltip.bottom.start="$t('live_preview.change_size')"
 				:active="!fullscreen"
 				:disabled="!frameSrc || invalidUrl"
@@ -491,19 +613,9 @@ function useUrls() {
 			"
 		>
 			<template #start>
-				<div class="container">
+				<div ref="containerEl" class="container">
 					<div class="iframe-view" :style="iframeViewStyle">
-						<div
-							ref="resizeHandle"
-							class="resize-handle"
-							:style="{
-								inlineSize: width ? `${width}px` : '100%',
-								blockSize: height ? `${height}px` : '100%',
-								resize: fullscreen ? 'none' : 'both',
-								transform: `scale(${zoom})`,
-								transformOrigin: zoom >= 1 ? 'top left' : 'center center',
-							}"
-						>
+						<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
 							<iframe
 								id="frame"
 								ref="frameEl"
@@ -534,19 +646,9 @@ function useUrls() {
 			</template>
 		</SplitPanel>
 
-		<div v-else class="container">
+		<div v-else ref="containerEl" class="container">
 			<div class="iframe-view" :style="iframeViewStyle">
-				<div
-					ref="resizeHandle"
-					class="resize-handle"
-					:style="{
-						inlineSize: width ? `${width}px` : '100%',
-						blockSize: height ? `${height}px` : '100%',
-						resize: fullscreen ? 'none' : 'both',
-						transform: `scale(${zoom})`,
-						transformOrigin: zoom >= 1 ? 'top left' : 'center center',
-					}"
-				>
+				<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
 					<iframe
 						id="frame"
 						ref="frameEl"
@@ -666,6 +768,12 @@ function useUrls() {
 
 		.spacer {
 			flex: 1;
+		}
+
+		.device-presets {
+			display: flex;
+			align-items: center;
+			gap: 4px;
 		}
 
 		.dimensions {

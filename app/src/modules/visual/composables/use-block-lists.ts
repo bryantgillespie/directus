@@ -173,6 +173,7 @@ export function useBlockLists({
 		});
 
 		if (!ok) list.rows = previous;
+		return ok;
 	}
 
 	async function remove(list: ListData, row: string) {

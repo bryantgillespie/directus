@@ -52,6 +52,8 @@ export type VisualEditingTheme = {
 export type VisualEditingMessages = {
 	edit: string;
 	addToContext: string;
+	dragBlock?: string;
+	deleteBlock?: string;
 };
 
 export type ListConfig = {
@@ -74,7 +76,15 @@ export type PreviewData = {
 	changes: Record<string, unknown>;
 };
 
-export type SelectRowData = { key: string; row: string } | null;
+export type RowRef = { key: string; row: string };
+
+export type SelectRowData = RowRef | null;
+
+/** A list's rows in their new order */
+export type MoveRowData = { key: string; rows: string[] };
+
+/** Row labels per list key, for the drag handle on the site */
+export type RowLabelsData = Record<string, Record<string, string>>;
 
 export type ReceiveAction =
 	| 'connect'
@@ -83,7 +93,9 @@ export type ReceiveAction =
 	| 'navigation'
 	| 'addToContext'
 	| 'lists'
-	| 'selectRow';
+	| 'selectRow'
+	| 'moveRow'
+	| 'removeRow';
 
 export type SendAction =
 	| 'confirm'
@@ -92,4 +104,7 @@ export type SendAction =
 	| 'saved'
 	| 'highlightElement'
 	| 'selectRow'
-	| 'preview';
+	| 'preview'
+	| 'rowLabels'
+	| 'rowOrder'
+	| 'hoverRow';

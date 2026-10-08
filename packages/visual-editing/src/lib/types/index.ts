@@ -16,6 +16,9 @@ export type {
 	ListData,
 	SelectRowData,
 	PreviewData,
+	MoveRowData,
+	RowRef,
+	RowLabelsData,
 } from './directus.ts';
 
 export type EditConfigStrict = DirectusEditConfig;

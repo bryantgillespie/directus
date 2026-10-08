@@ -43,6 +43,7 @@ export class OverlayManager {
 	static readonly RECT_EDIT_BUTTON_CLASS_NAME = 'directus-visual-editing-edit-button';
 	static readonly RECT_AI_BUTTON_CLASS_NAME = 'directus-visual-editing-ai-button';
 	static readonly RECT_ACTIONS_FLIPPED_CLASS_NAME = 'directus-visual-editing-actions-flipped';
+	static readonly RECT_IN_SELECTION_CLASS_NAME = 'directus-visual-editing-rect-in-selection';
 
 	static getGlobalOverlay(): HTMLElement {
 		const existingOverlay = document.getElementById(OverlayManager.OVERLAY_ID);
@@ -202,6 +203,14 @@ export class OverlayManager {
 				.${OverlayManager.RECT_BUTTON_CLASS_NAME}:focus-visible {
 					outline: ${focusRingWidth} solid ${focusRingColor};
 					outline-offset: ${focusRingOffset};
+				}
+				/* Fields inside the selected block get a tight dashed outline, like Puck's inline fields */
+				.${OverlayManager.RECT_IN_SELECTION_CLASS_NAME}:not(.${OverlayManager.RECT_HOVER_CLASS_NAME}) .${OverlayManager.RECT_INNER_CLASS_NAME} {
+					inset: -3px;
+					border-width: 1px;
+					border-style: dashed;
+					border-radius: 2px;
+					opacity: 0.7;
 				}
 			`),
 		);

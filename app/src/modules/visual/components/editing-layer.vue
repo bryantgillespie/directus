@@ -10,7 +10,10 @@ import type {
 	EditConfig,
 	HighlightElementData,
 	ListData,
+	MoveRowData,
 	PreviewData,
+	RowLabelsData,
+	RowRef,
 	SavedData,
 	SelectRowData,
 	SendAction,
@@ -49,6 +52,8 @@ const emit = defineEmits<{
 	navigation: [data: NavigationData];
 	lists: [data: ListData[]];
 	selectRow: [data: SelectRowData];
+	moveRow: [data: MoveRowData];
+	removeRow: [data: RowRef];
 	saved: [data: { collection: string; primaryKey: PrimaryKey }];
 	switchVersion: [versionKey: ContentVersion['key'], onSwitched: () => void];
 }>();
@@ -70,9 +75,10 @@ const {
 	onClickEdit,
 } = useItemWithEdits();
 
-const { sendSaved, sendHighlightElement, sendSelectRow, sendPreview } = useWebsiteFrame({ onClickEdit });
+const { sendSaved, sendHighlightElement, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder } =
+	useWebsiteFrame({ onClickEdit });
 
-defineExpose({ sendSaved, sendSelectRow });
+defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendRowLabels, sendRowOrder });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
 
@@ -129,6 +135,10 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (action === 'lists') emit('lists', Array.isArray(data) ? (data as ListData[]) : []);
 
 		if (action === 'selectRow') emit('selectRow', data as SelectRowData);
+
+		if (action === 'moveRow') emit('moveRow', data as MoveRowData);
+
+		if (action === 'removeRow') emit('removeRow', data as RowRef);
 	});
 
 	watch(
@@ -138,7 +148,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		},
 	);
 
-	return { sendSaved, sendHighlightElement, sendSelectRow, sendPreview };
+	return { sendSaved, sendHighlightElement, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder };
 
 	function receiveNavigation(data: unknown) {
 		const { url, title } = data as NavigationData;
@@ -193,6 +203,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 			messages: {
 				edit: t('edit'),
 				addToContext: t('add_to_ai_context'),
+				dragBlock: t('visual_editor_drag_block'),
+				deleteBlock: t('delete_label'),
 			},
 		});
 	}
@@ -235,8 +247,20 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		send('highlightElement', data);
 	}
 
+	function sendRowLabels(data: RowLabelsData) {
+		send('rowLabels', data);
+	}
+
+	function sendRowOrder(data: MoveRowData) {
+		send('rowOrder', { key: data.key, rows: [...data.rows] });
+	}
+
 	function sendPreview(data: PreviewData) {
 		send('preview', data);
+	}
+
+	function sendHoverRow(data: SelectRowData) {
+		send('hoverRow', data ? { key: data.key, row: data.row } : null);
 	}
 
 	function sendSelectRow(data: SelectRowData) {

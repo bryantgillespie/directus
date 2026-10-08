@@ -1,12 +1,15 @@
 import { sameOrigin } from '@directus/utils/browser';
+import { BlockOverlay } from './block-overlay.ts';
 import type { EditableElement } from './editable-element.ts';
 import { EditableStore } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import type {
 	ConfirmData,
 	HighlightElementData,
+	MoveRowData,
 	PreviewData,
 	ReceiveData,
+	RowLabelsData,
 	SavedData,
 	SelectRowData,
 	SendAction,
@@ -75,8 +78,11 @@ export class DirectusFrame {
 		if (action === 'showEditableElements') this.receiveShowEditableElements(data);
 		if (action === 'saved') this.receiveSaved(data);
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
-		if (action === 'selectRow') ListStore.selectRow(data as SelectRowData);
+		if (action === 'selectRow') BlockOverlay.select(data as SelectRowData);
+		if (action === 'hoverRow') BlockOverlay.hover(data as SelectRowData);
 		if (action === 'preview') EditableStore.preview(data as PreviewData);
+		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
+		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
 	}
 
 	receiveConfirm() {

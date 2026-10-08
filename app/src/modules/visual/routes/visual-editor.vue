@@ -2,7 +2,7 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type { ListData, SelectRowData } from '@directus/visual-editing/types';
+import type { ListData, MoveRowData, RowLabelsData, RowRef, SelectRowData } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil } from 'lodash-es';
@@ -22,6 +22,7 @@ import { useCollectionPermissions } from '@/composables/use-permissions';
 import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
 import BlockOutline from '@/modules/visual/components/block-outline.vue';
+import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
@@ -108,6 +109,67 @@ function onSiteLists(lists: ListData[]) {
 
 function onSiteSelectRow(data: SelectRowData) {
 	blocks.selected.value = data;
+}
+
+watch(blocks.rowInfo, (info) => {
+	const labels: RowLabelsData = {};
+
+	for (const list of blocks.lists.value) {
+		labels[list.key] = Object.fromEntries(list.rows.map((row) => [row, info[`${list.key}:${row}`]?.label ?? '']));
+	}
+
+	editingLayer.value?.sendRowLabels(labels);
+});
+
+function onSiteMoveRow({ key, rows }: MoveRowData) {
+	const list = blocks.lists.value.find((candidate) => candidate.key === key);
+	if (list) reorder(list, rows);
+}
+
+function onOutlineReorder(list: ListData, rows: string[]) {
+	editingLayer.value?.sendRowOrder({ key: list.key, rows });
+	reorder(list, rows);
+}
+
+async function reorder(list: ListData, rows: string[]) {
+	const previous = [...list.rows];
+	const saved = await blocks.reorder(list, rows);
+
+	// Puts the site back right away instead of waiting for its fallback timeout
+	if (!saved) editingLayer.value?.sendRowOrder({ key: list.key, rows: previous });
+}
+
+const removing = ref<{ list: ListData; row: string } | null>(null);
+
+const removeDialogActive = computed({
+	get: () => removing.value !== null,
+	set: (active) => {
+		if (!active) removing.value = null;
+	},
+});
+
+const removingLabel = computed(() => {
+	if (!removing.value) return null;
+	return blocks.rowInfo.value[`${removing.value.list.key}:${removing.value.row}`]?.label ?? null;
+});
+
+function onRemoveRequest(list: ListData, row: string) {
+	removing.value = { list, row };
+}
+
+function onSiteRemoveRow({ key, row }: RowRef) {
+	const list = blocks.lists.value.find((candidate) => candidate.key === key);
+	if (list) onRemoveRequest(list, row);
+}
+
+function confirmRemove() {
+	if (!removing.value) return;
+	blocks.remove(removing.value.list, removing.value.row);
+	removing.value = null;
+}
+
+function onOutlineHover(list: ListData | null, row: string | null) {
+	editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
 }
 
 function onSelectRow(list: ListData, row: string) {
@@ -283,6 +345,7 @@ function useVersionSelection() {
 			hide-refresh-button
 			hide-popup-button
 			centered
+			device-presets
 			@select-url="onSelectUrl"
 			@update:sidebar-size="sidebarSize = $event"
 			@update:sidebar-collapsed="splitterCollapsed = $event"
@@ -356,8 +419,9 @@ function useVersionSelection() {
 							:get-schema="blocks.getSchema"
 							:get-list-label="blocks.getListLabel"
 							@select="onSelectRow"
-							@reorder="blocks.reorder"
-							@remove="blocks.remove"
+							@reorder="onOutlineReorder"
+							@remove="onRemoveRequest"
+							@hover="onOutlineHover"
 							@insert="blocks.insert"
 						/>
 					</aside>
@@ -376,6 +440,8 @@ function useVersionSelection() {
 					@navigation="onNavigation"
 					@lists="onSiteLists"
 					@select-row="onSiteSelectRow"
+					@move-row="onSiteMoveRow"
+					@remove-row="onSiteRemoveRow"
 					@switch-version="onSwitchVersion"
 				/>
 			</template>
@@ -395,6 +461,8 @@ function useVersionSelection() {
 		>
 			<div id="ve-sidebar-mobile-outlet" class="sidebar-outlet" />
 		</PrivateViewDrawer>
+
+		<BlockRemoveDialog v-model="removeDialogActive" :label="removingLabel" @confirm="confirmRemove" />
 
 		<Teleport v-if="serverStore.info.ai_enabled" defer :to="teleportTarget">
 			<aside class="ai-sidebar">

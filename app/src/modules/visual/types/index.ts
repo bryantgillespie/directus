@@ -3,6 +3,8 @@ import type {
 	CheckFieldAccessData,
 	EditConfig,
 	ListData,
+	MoveRowData,
+	RowRef,
 	SelectRowData,
 } from '@directus/visual-editing/types';
 
@@ -18,4 +20,6 @@ export type ReceiveData =
 	| { action: 'checkFieldAccess'; data: CheckFieldAccessData[] }
 	| { action: 'lists'; data: ListData[] }
 	| { action: 'selectRow'; data: SelectRowData }
+	| { action: 'moveRow'; data: MoveRowData }
+	| { action: 'removeRow'; data: RowRef }
 	| { action: null; data: null };

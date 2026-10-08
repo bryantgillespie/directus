@@ -95,6 +95,13 @@ export class EditableStore {
 		});
 	}
 
+	/** Outlines the editable fields inside the selected block, or clears them with null */
+	static markInSelection(row: HTMLElement | null) {
+		EditableStore.items.forEach((item) => {
+			item.overlayElement?.toggleInSelection(!!row && row.contains(item.element));
+		});
+	}
+
 	static removeDetached() {
 		EditableStore.removeItems(EditableStore.items.filter((item) => !item.element.isConnected));
 	}
