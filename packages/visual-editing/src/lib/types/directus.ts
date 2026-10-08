@@ -54,6 +54,34 @@ export type VisualEditingMessages = {
 	addToContext: string;
 };
 
-export type ReceiveAction = 'connect' | 'checkFieldAccess' | 'edit' | 'navigation' | 'addToContext';
+export type ListConfig = {
+	collection: string;
+	item: PrimaryKey;
+	field: string;
+};
 
-export type SendAction = 'confirm' | 'activateElements' | 'showEditableElements' | 'saved' | 'highlightElement';
+/** A sorted relational field rendered on the page, with its row primary keys in DOM order */
+export type ListData = ListConfig & {
+	key: string;
+	rows: string[];
+	parent: { key: string; row: string } | null;
+};
+
+export type SelectRowData = { key: string; row: string } | null;
+
+export type ReceiveAction =
+	| 'connect'
+	| 'checkFieldAccess'
+	| 'edit'
+	| 'navigation'
+	| 'addToContext'
+	| 'lists'
+	| 'selectRow';
+
+export type SendAction =
+	| 'confirm'
+	| 'activateElements'
+	| 'showEditableElements'
+	| 'saved'
+	| 'highlightElement'
+	| 'selectRow';

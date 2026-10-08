@@ -2,6 +2,7 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
+import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil } from 'lodash-es';
@@ -20,7 +21,9 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
+import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
+import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
@@ -52,6 +55,8 @@ useHead({ title: t('visual_editor') });
 const moduleBarOpen = ref(true);
 const showEditableElements = ref(false);
 
+const chosenSidebarTab = ref<'blocks' | 'ai' | null>(null);
+
 const { sidebarSize, sidebarCollapsed, splitterCollapsed, mobileDrawerOpen, aiButtonHovering } = useAiSidebar(isMobile);
 
 const teleportTarget = computed(() => (isMobile.value ? '#ve-sidebar-mobile-outlet' : '#ve-sidebar-desktop-outlet'));
@@ -63,6 +68,52 @@ const { urlTemplates, resolveUrls } = useVisualEditorUrls();
 const { versions, selectedVersion, isVersionSelectable, onVersionSelect, onSwitchVersion } = useVersionSelection();
 
 const urls = computed(() => resolveUrls(selectedVersion.value?.key));
+
+const editingLayer = useTemplateRef<InstanceType<typeof EditingLayer>>('editing-layer');
+
+const blocks = useBlockLists({
+	version: selectedVersion,
+	switchToDraft: () => new Promise<void>((resolve) => onSwitchVersion(VERSION_KEY_DRAFT, resolve)),
+	onSaved: (list) =>
+		editingLayer.value?.sendSaved({ key: list.key, collection: list.collection, item: list.item, payload: {} }),
+});
+
+const hasSidebar = computed(() => serverStore.info.ai_enabled || blocks.lists.value.length > 0);
+
+const sidebarTab = computed(() => {
+	if (!serverStore.info.ai_enabled) return 'blocks';
+	if (blocks.lists.value.length === 0) return 'ai';
+	return chosenSidebarTab.value ?? 'blocks';
+});
+
+function toggleSidebarTab(tab: 'blocks' | 'ai') {
+	if (!sidebarCollapsed.value && sidebarTab.value === tab) {
+		sidebarCollapsed.value = true;
+		return;
+	}
+
+	chosenSidebarTab.value = tab;
+	sidebarCollapsed.value = false;
+}
+
+function onSiteLists(lists: ListData[]) {
+	blocks.siteLists.value = lists;
+
+	// The site drops its row highlight when a re-render replaces the row element
+	const selected = blocks.selected.value;
+	const stillPresent = selected && lists.some((list) => list.key === selected.key && list.rows.includes(selected.row));
+	if (selected && !stillPresent) blocks.selected.value = null;
+	if (stillPresent) editingLayer.value?.sendSelectRow(selected);
+}
+
+function onSiteSelectRow(data: SelectRowData) {
+	blocks.selected.value = data;
+}
+
+function onSelectRow(list: ListData, row: string) {
+	blocks.selected.value = { key: list.key, row };
+	editingLayer.value?.sendSelectRow(blocks.selected.value);
+}
 
 function usePageInfo() {
 	const dynamicDisplay = ref<string>();
@@ -138,6 +189,7 @@ function useAiSidebar(isMobile: ComputedRef<boolean>) {
 		if (isMobile.value) {
 			mobileDrawerOpen.value = true;
 		} else {
+			chosenSidebarTab.value = 'ai';
 			sidebarCollapsed.value = false;
 		}
 	});
@@ -247,6 +299,15 @@ function useVersionSelection() {
 				>
 					<VIcon name="edit" outline />
 				</LivePreviewHeaderButton>
+
+				<LivePreviewHeaderButton
+					v-if="!isMobile && blocks.lists.value.length"
+					v-tooltip.bottom.end="$t('toggle_blocks_outline')"
+					:active="!sidebarCollapsed && sidebarTab === 'blocks'"
+					@click="toggleSidebarTab('blocks')"
+				>
+					<VIcon name="account_tree" outline />
+				</LivePreviewHeaderButton>
 			</template>
 
 			<template #append-url>
@@ -277,24 +338,44 @@ function useVersionSelection() {
 					v-if="serverStore.info.ai_enabled"
 					ref="ai-button"
 					v-tooltip.bottom.start="$t('ai_assistant')"
-					:active="isMobile ? mobileDrawerOpen : !sidebarCollapsed"
-					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : (sidebarCollapsed = !sidebarCollapsed)"
+					:active="isMobile ? mobileDrawerOpen : !sidebarCollapsed && sidebarTab === 'ai'"
+					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : toggleSidebarTab('ai')"
 				>
 					<AiMagicButton class="ai-magic-button" :animate="aiButtonHovering" />
 				</LivePreviewHeaderButton>
 			</template>
 
-			<template v-if="serverStore.info.ai_enabled" #sidebar>
-				<div id="ve-sidebar-desktop-outlet" class="sidebar-outlet sidebar-border" />
+			<template v-if="hasSidebar" #sidebar>
+				<div class="sidebar-outlet sidebar-border">
+					<aside v-if="sidebarTab === 'blocks'" class="blocks-sidebar">
+						<BlockOutline
+							:lists="blocks.lists.value"
+							:row-info="blocks.rowInfo.value"
+							:selected="blocks.selected.value"
+							:saving="blocks.saving.value"
+							:get-schema="blocks.getSchema"
+							:get-list-label="blocks.getListLabel"
+							@select="onSelectRow"
+							@reorder="blocks.reorder"
+							@remove="blocks.remove"
+							@insert="blocks.insert"
+						/>
+					</aside>
+
+					<div v-show="sidebarTab === 'ai'" id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
+				</div>
 			</template>
 
 			<template #overlay="{ frameEl, frameSrc }">
 				<EditingLayer
+					ref="editing-layer"
 					:frame-src
 					:frame-el
 					:show-editable-elements
 					:version="selectedVersion"
 					@navigation="onNavigation"
+					@lists="onSiteLists"
+					@select-row="onSiteSelectRow"
 					@switch-version="onSwitchVersion"
 				/>
 			</template>
@@ -339,6 +420,14 @@ function useVersionSelection() {
 
 .sidebar-border {
 	border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+}
+
+.blocks-sidebar {
+	block-size: 100%;
+	overflow-y: auto;
+	padding: var(--sidebar-section-content-padding);
+	background-color: var(--theme--sidebar--background);
+	font-family: var(--theme--sidebar--font-family);
 }
 
 .ai-magic-button {

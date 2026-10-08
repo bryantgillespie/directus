@@ -1,9 +1,12 @@
 import { DirectusFrame } from './lib/directus-frame.ts';
+import { DomObserver } from './lib/dom-observer.ts';
 import { EditableElement } from './lib/editable-element.ts';
+import { EditableList } from './lib/editable-list.ts';
 import { EditableStore } from './lib/editable-store.ts';
+import { ListStore } from './lib/list-store.ts';
 import { OverlayManager } from './lib/overlay-manager.ts';
 import { PageManager } from './lib/page-manager.ts';
-import type { CheckFieldAccessData, EditableElementOptions, EditConfig } from './lib/types/index.ts';
+import type { CheckFieldAccessData, EditableElementOptions, EditConfig, ListConfig } from './lib/types/index.ts';
 
 export async function apply({
 	directusUrl,
@@ -24,15 +27,60 @@ export async function apply({
 	PageManager.onNavigation((data) => directusFrame.send('navigation', data));
 	OverlayManager.addStyles();
 
-	const editableElements = EditableElement.query(elements);
+	const options = { customClass, onSaved };
+	const scopedItems = registerElements(EditableElement.query(elements), options, !!elements);
+
+	if (elements) {
+		return {
+			remove() {
+				EditableStore.removeItems(scopedItems);
+			},
+			enable() {
+				EditableStore.enableItems(scopedItems);
+			},
+			disable() {
+				EditableStore.disableItems(scopedItems);
+			},
+		};
+	}
+
+	// Page-wide calls also own the block lists and keep everything in sync with re-renders
+	registerLists(options);
+	sendLists();
+
+	ListStore.onRowClick((data) => {
+		ListStore.selectRow(data);
+		directusFrame.send('selectRow', data);
+	});
+
+	DomObserver.start(() => {
+		EditableStore.removeDetached();
+		ListStore.removeDetached();
+		registerElements(EditableElement.query(undefined), options, false);
+		registerLists(options);
+		sendLists();
+	});
+
+	return {
+		remove,
+		enable() {
+			EditableStore.enableItems();
+		},
+		disable() {
+			EditableStore.disableItems();
+		},
+	};
+}
+
+function registerElements(elements: HTMLElement[], options: EditableElementOptions, elementsSpecified: boolean) {
 	const scopedItems: EditableElement[] = [];
 	const itemsToCheck: CheckFieldAccessData[] = [];
 
-	editableElements.forEach((element) => {
+	elements.forEach((element) => {
 		const existingItem = EditableStore.getItem(element);
 		const item = existingItem ?? new EditableElement(element);
 
-		item.applyOptions({ customClass, onSaved }, !!elements);
+		item.applyOptions(options, elementsSpecified);
 		scopedItems.push(item);
 
 		if (!existingItem) {
@@ -47,23 +95,32 @@ export async function apply({
 		}
 	});
 
-	if (itemsToCheck.length) directusFrame.send('checkFieldAccess', itemsToCheck);
+	if (itemsToCheck.length) new DirectusFrame().send('checkFieldAccess', itemsToCheck);
 
-	return {
-		remove() {
-			EditableStore.removeItems(scopedItems);
-		},
-		enable() {
-			EditableStore.enableItems(scopedItems);
-		},
-		disable() {
-			EditableStore.disableItems(scopedItems);
-		},
-	};
+	return scopedItems;
+}
+
+function registerLists({ onSaved }: EditableElementOptions) {
+	EditableList.query().forEach((element) => {
+		if (ListStore.getItem(element)) return;
+
+		const list = new EditableList(element);
+		if (!list.isValid()) return;
+
+		list.onSaved = onSaved;
+		ListStore.addItem(list);
+	});
+}
+
+function sendLists() {
+	const lists = ListStore.takeChangedSnapshot();
+	if (lists) new DirectusFrame().send('lists', lists);
 }
 
 export function remove(): void {
+	DomObserver.stop();
 	EditableStore.removeItems();
+	ListStore.removeItems();
 }
 
 export function disable(): { enable(): void } {
@@ -77,4 +134,8 @@ export function disable(): { enable(): void } {
 
 export function setAttr(editConfig: EditConfig): string {
 	return EditableElement.objectToEditAttr(editConfig);
+}
+
+export function setListAttr(listConfig: ListConfig): string {
+	return EditableList.objectToListAttr(listConfig);
 }

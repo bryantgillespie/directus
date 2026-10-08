@@ -1,11 +1,13 @@
 import { sameOrigin } from '@directus/utils/browser';
 import type { EditableElement } from './editable-element.ts';
 import { EditableStore } from './editable-store.ts';
+import { ListStore } from './list-store.ts';
 import type {
 	ConfirmData,
 	HighlightElementData,
 	ReceiveData,
 	SavedData,
+	SelectRowData,
 	SendAction,
 	VisualEditingMessages,
 	VisualEditingTheme,
@@ -72,6 +74,7 @@ export class DirectusFrame {
 		if (action === 'showEditableElements') this.receiveShowEditableElements(data);
 		if (action === 'saved') this.receiveSaved(data);
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
+		if (action === 'selectRow') ListStore.selectRow(data as SelectRowData);
 	}
 
 	receiveConfirm() {
@@ -113,7 +116,7 @@ export class DirectusFrame {
 	private receiveSaved(data: unknown) {
 		const { key = '', collection = '', item = null, payload = {} } = data as SavedData;
 
-		const storeItem = EditableStore.getItemByKey(key);
+		const storeItem = EditableStore.getItemByKey(key) ?? ListStore.getItemByKey(key);
 
 		if (storeItem && collection && typeof storeItem.onSaved === 'function') {
 			storeItem.onSaved({ collection, item, payload });

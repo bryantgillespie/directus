@@ -76,6 +76,10 @@ export class EditableStore {
 		EditableStore.items = EditableStore.items.filter((item) => !items.includes(item));
 	}
 
+	static removeDetached() {
+		EditableStore.removeItems(EditableStore.items.filter((item) => !item.element.isConnected));
+	}
+
 	static highlightItems(show: boolean) {
 		if (this.highlightOverlayElements === show) return;
 

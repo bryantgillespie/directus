@@ -1202,6 +1202,9 @@ visual_editor: Visual Editor
 toggle_navigation: Toggle Navigation
 toggle_sidebar: Toggle Sidebar
 toggle_editable_elements: Toggle Editable Elements
+visual_editor_blocks: Blocks
+toggle_blocks_outline: Toggle Blocks Outline
+visual_editor_no_block_lists: No block lists found on this page.
 editing_draft_version: Editing on draft version
 no_url: No URL provided
 no_url_copy: Please add a URL in the settings.

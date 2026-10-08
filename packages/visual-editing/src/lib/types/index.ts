@@ -12,6 +12,9 @@ export type {
 	CheckFieldAccessData,
 	VisualEditingTheme,
 	VisualEditingMessages,
+	ListConfig,
+	ListData,
+	SelectRowData,
 } from './directus.ts';
 
 export type EditConfigStrict = DirectusEditConfig;

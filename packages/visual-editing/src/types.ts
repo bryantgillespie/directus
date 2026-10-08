@@ -9,4 +9,7 @@ export type {
 	VisualEditingMessages,
 	ReceiveAction,
 	SendAction,
+	ListConfig,
+	ListData,
+	SelectRowData,
 } from './lib/types/directus.ts';

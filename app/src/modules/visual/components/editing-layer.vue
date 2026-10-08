@@ -9,7 +9,9 @@ import type {
 	CheckFieldAccessData,
 	EditConfig,
 	HighlightElementData,
+	ListData,
 	SavedData,
+	SelectRowData,
 	SendAction,
 	VisualEditingTheme,
 } from '@directus/visual-editing/types';
@@ -44,6 +46,8 @@ const { frameSrc, frameEl, showEditableElements, version } = defineProps<{
 
 const emit = defineEmits<{
 	navigation: [data: NavigationData];
+	lists: [data: ListData[]];
+	selectRow: [data: SelectRowData];
 	saved: [data: { collection: string; primaryKey: PrimaryKey }];
 	switchVersion: [versionKey: ContentVersion['key'], onSwitched: () => void];
 }>();
@@ -64,7 +68,9 @@ const {
 	onClickEdit,
 } = useItemWithEdits();
 
-const { sendSaved, sendHighlightElement } = useWebsiteFrame({ onClickEdit });
+const { sendSaved, sendHighlightElement, sendSelectRow } = useWebsiteFrame({ onClickEdit });
+
+defineExpose({ sendSaved, sendSelectRow });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
 
@@ -109,6 +115,10 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (action === 'edit') onClickEdit(data);
 
 		if (action === 'addToContext') receiveAddToContext(data);
+
+		if (action === 'lists') emit('lists', Array.isArray(data) ? (data as ListData[]) : []);
+
+		if (action === 'selectRow') emit('selectRow', data as SelectRowData);
 	});
 
 	watch(
@@ -118,7 +128,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		},
 	);
 
-	return { sendSaved, sendHighlightElement };
+	return { sendSaved, sendHighlightElement, sendSelectRow };
 
 	function receiveNavigation(data: unknown) {
 		const { url, title } = data as NavigationData;
@@ -213,6 +223,11 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	function sendHighlightElement(data: HighlightElementData) {
 		send('highlightElement', data);
+	}
+
+	function sendSelectRow(data: SelectRowData) {
+		// Plain copy: reactive proxies can't be cloned by postMessage
+		send('selectRow', data ? { key: data.key, row: data.row } : null);
 	}
 
 	function receiveAddToContext(data: unknown) {

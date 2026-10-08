@@ -1,4 +1,10 @@
-import type { AddToContextData, CheckFieldAccessData, EditConfig } from '@directus/visual-editing/types';
+import type {
+	AddToContextData,
+	CheckFieldAccessData,
+	EditConfig,
+	ListData,
+	SelectRowData,
+} from '@directus/visual-editing/types';
 
 export type NavigationData = { url: string; title: string };
 
@@ -10,4 +16,6 @@ export type ReceiveData =
 	| { action: 'navigation'; data: NavigationData }
 	| { action: 'addToContext'; data: AddToContextData }
 	| { action: 'checkFieldAccess'; data: CheckFieldAccessData[] }
+	| { action: 'lists'; data: ListData[] }
+	| { action: 'selectRow'; data: SelectRowData }
 	| { action: null; data: null };
