@@ -7,6 +7,7 @@ import type {
 	ConfirmData,
 	HighlightElementData,
 	MoveRowData,
+	PaletteDragData,
 	PreviewData,
 	ReceiveData,
 	RowLabelsData,
@@ -75,6 +76,12 @@ export class DirectusFrame {
 
 		if (action === 'confirm') this.receiveConfirmAction(data);
 		if (action === 'activateElements') this.receiveActivateElements(data);
+
+		if (action === 'inlineElements') {
+			EditableStore.setInline(Array.isArray(data) ? data : []);
+			EditableStore.markInSelection(BlockOverlay.getSelectedRow());
+		}
+
 		if (action === 'showEditableElements') this.receiveShowEditableElements(data);
 		if (action === 'saved') this.receiveSaved(data);
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
@@ -83,6 +90,7 @@ export class DirectusFrame {
 		if (action === 'preview') EditableStore.preview(data as PreviewData);
 		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
 		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
+		if (action === 'paletteDrag') BlockOverlay.paletteDrag(data as PaletteDragData);
 	}
 
 	receiveConfirm() {

@@ -1,18 +1,29 @@
 import type { PrimaryKey } from '@directus/types';
 import { EditableElement } from './editable-element.ts';
+import { ListStore } from './list-store.ts';
 import type { PreviewData } from './types/index.ts';
+
+/**
+ * On editable fields inside the selected block: "text" for plain text a click edits in place, "edit" for
+ * anything else, which a click opens in the editor's popover
+ */
+export const FIELD_READY_ATTRIBUTE = 'data-directus-ready';
 
 export class EditableStore {
 	private static items: EditableElement[] = [];
+	private static byElement = new WeakMap<Element, EditableElement>();
+	private static byKey = new Map<EditableElement['key'], EditableElement>();
+	/** Fields currently marked by markInSelection */
+	private static marked = new Set<EditableElement>();
 	static highlightOverlayElements = false;
 	private static highlightedKey: string | null = null;
 
 	static getItem(element: Element) {
-		return EditableStore.items.find((item) => item.element === element);
+		return EditableStore.byElement.get(element);
 	}
 
 	static getItemByKey(key: EditableElement['key']) {
-		return EditableStore.items.find((item) => item.key === key);
+		return EditableStore.byKey.get(key);
 	}
 
 	static getItemByEditConfig(collection: string, item: string | number, fields?: string[]) {
@@ -35,18 +46,19 @@ export class EditableStore {
 
 	static addItem(item: EditableElement) {
 		EditableStore.items.push(item);
+		EditableStore.byElement.set(item.element, item);
+		EditableStore.byKey.set(item.key, item);
 	}
 
 	static activateItems(keys: EditableElement['key'][]) {
-		EditableStore.items.forEach((item) => {
-			if (keys.includes(item.key)) item.activate();
-		});
+		keys.forEach((key) => EditableStore.byKey.get(key)?.activate());
 	}
 
 	static enableItems(selectedItems?: EditableElement[]) {
 		const items = selectedItems ?? EditableStore.items;
 
 		items.forEach((item) => {
+			if (!item.disabled) return;
 			item.disabled = false;
 			item.rectObserver?.observe();
 			item.overlayElement?.enable();
@@ -73,9 +85,13 @@ export class EditableStore {
 			item.rectObserver?.unobserve();
 			item.overlayElement?.remove();
 			item.removeHoverListener();
+			EditableStore.byElement.delete(item.element);
+			EditableStore.byKey.delete(item.key);
+			EditableStore.marked.delete(item);
 		});
 
-		EditableStore.items = EditableStore.items.filter((item) => !items.includes(item));
+		const removed = new Set(items);
+		EditableStore.items = EditableStore.items.filter((item) => !removed.has(item));
 	}
 
 	static preview({ collection, item, changes }: PreviewData) {
@@ -95,10 +111,35 @@ export class EditableStore {
 		});
 	}
 
-	/** Outlines the editable fields inside the selected block, or clears them with null */
+	/** Marks the editable fields inside the selected block, or clears them with null */
 	static markInSelection(row: HTMLElement | null) {
-		EditableStore.items.forEach((item) => {
-			item.overlayElement?.toggleInSelection(!!row && row.contains(item.element));
+		const next = new Map<EditableElement, string>();
+
+		row?.querySelectorAll('[data-directus]').forEach((element) => {
+			const item = EditableStore.byElement.get(element);
+
+			// Fields in nested rows (cards in a pricing block) belong to those rows, not this one
+			if (!item?.isActive() || ListStore.rowElementFromTarget(element)?.row !== row) return;
+
+			next.set(item, item.inline && item.getTextNode() ? 'text' : 'edit');
+		});
+
+		EditableStore.marked.forEach((item) => {
+			if (!next.has(item)) item.element.removeAttribute(FIELD_READY_ATTRIBUTE);
+		});
+
+		next.forEach((value, item) => {
+			if (item.element.getAttribute(FIELD_READY_ATTRIBUTE) !== value) item.element.setAttribute(FIELD_READY_ATTRIBUTE, value);
+		});
+
+		EditableStore.marked = new Set(next.keys());
+	}
+
+	/** Additive, since the editor answers each batch of newly registered elements separately */
+	static setInline(keys: EditableElement['key'][]) {
+		keys.forEach((key) => {
+			const item = EditableStore.getItemByKey(key);
+			if (item) item.inline = true;
 		});
 	}
 

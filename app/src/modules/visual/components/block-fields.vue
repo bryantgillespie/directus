@@ -6,15 +6,25 @@ import api from '@/api';
 import VButton from '@/components/v-button.vue';
 import VForm from '@/components/v-form/v-form.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
+import VNotice from '@/components/v-notice.vue';
 import { useCollectionsStore } from '@/stores/collections';
+import { useFieldsStore } from '@/stores/fields';
 import { unexpectedError } from '@/utils/unexpected-error';
 
-const { collection, primaryKey, saving } = defineProps<{
+const {
+	collection,
+	primaryKey,
+	savedItem = null,
+	hiddenFields = [],
+} = defineProps<{
 	collection: string;
 	primaryKey: PrimaryKey;
 	title: string;
 	parentTitle?: string | null;
+	hiddenFields?: string[];
 	saving: boolean;
+	/** The last saved item; the form reloads only when it's this one */
+	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
 }>();
 
 const emit = defineEmits<{
@@ -24,10 +34,19 @@ const emit = defineEmits<{
 }>();
 
 const collectionsStore = useCollectionsStore();
+const fieldsStore = useFieldsStore();
+
+const fields = computed(() =>
+	hiddenFields.length
+		? fieldsStore.getFieldsForCollection(collection).filter((field) => !hiddenFields.includes(field.field))
+		: undefined,
+);
 
 const item = ref<Record<string, any> | null>(null);
 const edits = ref<Record<string, any>>({});
 const loading = ref(false);
+/** The item couldn't be read, e.g. it was deleted or the user can't access it */
+const unavailable = ref(false);
 
 const icon = computed(() => collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
 const hasEdits = computed(() => Object.keys(edits.value).length > 0);
@@ -36,23 +55,27 @@ watch(() => [collection, primaryKey], load, { immediate: true });
 
 watch(edits, (changes) => emit('preview', changes), { deep: true });
 
-// The site re-renders with the saved values, so the form starts over from them
+// Starts over from the saved values, but not for saves elsewhere like a reorder or another block
 watch(
-	() => saving,
-	(isSaving, wasSaving) => {
-		if (wasSaving && !isSaving) load();
+	() => savedItem?.seq,
+	() => {
+		if (savedItem?.collection === collection && String(savedItem.item) === String(primaryKey)) load();
 	},
 );
 
 async function load() {
 	loading.value = true;
+	unavailable.value = false;
 	edits.value = {};
 
 	try {
 		const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(primaryKey)}`);
 		item.value = response.data.data;
-	} catch (error) {
-		unexpectedError(error);
+	} catch (error: any) {
+		// A missing or forbidden item is a state of the panel, not an error to interrupt with
+		const status = error?.response?.status;
+		if (status === 403 || status === 404) unavailable.value = true;
+		else unexpectedError(error);
 	} finally {
 		loading.value = false;
 	}
@@ -75,14 +98,17 @@ function discard() {
 		</div>
 
 		<div class="form">
+			<VNotice v-if="unavailable" type="warning">{{ $t('visual_editor_item_unavailable') }}</VNotice>
+
 			<VForm
+				v-else
 				:key="`${collection}:${primaryKey}`"
 				v-model="edits"
 				:collection
+				:fields
 				:primary-key
 				:initial-values="item"
 				:loading
-				:disabled="saving"
 			/>
 		</div>
 

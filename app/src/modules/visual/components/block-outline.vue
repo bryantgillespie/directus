@@ -25,6 +25,19 @@ const emit = defineEmits<{
 const rootLists = computed(() =>
 	lists.filter((list) => list.parent === null || !lists.some((l) => l.key === list.parent!.key)),
 );
+
+/** Lists nested under each row, keyed by "parentListKey:row", built once per change rather than per row */
+const childLists = computed(() => {
+	const map = new Map<string, ListData[]>();
+
+	for (const list of lists) {
+		if (!list.parent) continue;
+		const key = `${list.parent.key}:${list.parent.row}`;
+		map.set(key, [...(map.get(key) ?? []), list]);
+	}
+
+	return map;
+});
 </script>
 
 <template>
@@ -35,7 +48,7 @@ const rootLists = computed(() =>
 			v-for="list in rootLists"
 			:key="list.key"
 			:list
-			:lists
+			:child-lists
 			:row-info
 			:selected
 			:disabled="saving"

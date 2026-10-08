@@ -53,6 +53,7 @@ export type VisualEditingMessages = {
 	edit: string;
 	addToContext: string;
 	dragBlock?: string;
+	duplicateBlock?: string;
 	deleteBlock?: string;
 };
 
@@ -78,6 +79,21 @@ export type PreviewData = {
 
 export type RowRef = { key: string; row: string };
 
+/** Pointer position, in the site's viewport, of a block type dragged from the editor's palette */
+export type PaletteDragData = { x: number; y: number; keys: string[] } | null;
+
+/** Where a block dragged from the palette would land */
+export type PaletteTargetData = { key: string; index: number } | null;
+
+/** A plain text field edited in place on the site */
+export type InlineEditData = {
+	key: string;
+	collection: string;
+	item: PrimaryKey;
+	field: string;
+	value: string;
+};
+
 export type SelectRowData = RowRef | null;
 
 /** A list's rows in their new order */
@@ -95,7 +111,10 @@ export type ReceiveAction =
 	| 'lists'
 	| 'selectRow'
 	| 'moveRow'
-	| 'removeRow';
+	| 'removeRow'
+	| 'duplicateRow'
+	| 'inlineEdit'
+	| 'paletteTarget';
 
 export type SendAction =
 	| 'confirm'
@@ -107,4 +126,6 @@ export type SendAction =
 	| 'preview'
 	| 'rowLabels'
 	| 'rowOrder'
-	| 'hoverRow';
+	| 'hoverRow'
+	| 'inlineElements'
+	| 'paletteDrag';

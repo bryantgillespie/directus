@@ -2,8 +2,10 @@ import type {
 	AddToContextData,
 	CheckFieldAccessData,
 	EditConfig,
+	InlineEditData,
 	ListData,
 	MoveRowData,
+	PaletteTargetData,
 	RowRef,
 	SelectRowData,
 } from '@directus/visual-editing/types';
@@ -22,4 +24,7 @@ export type ReceiveData =
 	| { action: 'selectRow'; data: SelectRowData }
 	| { action: 'moveRow'; data: MoveRowData }
 	| { action: 'removeRow'; data: RowRef }
+	| { action: 'duplicateRow'; data: RowRef }
+	| { action: 'inlineEdit'; data: InlineEditData }
+	| { action: 'paletteTarget'; data: PaletteTargetData }
 	| { action: null; data: null };

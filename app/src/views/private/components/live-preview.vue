@@ -411,7 +411,12 @@ function useUrls() {
 	<div
 		ref="livePreviewEl"
 		class="live-preview"
-		:class="{ fullscreen, 'full-width': isFullWidth, 'header-expanded': headerExpanded }"
+		:class="{
+			fullscreen,
+			'full-width': isFullWidth,
+			'header-expanded': headerExpanded,
+			'device-presets': devicePresets,
+		}"
 	>
 		<div class="header">
 			<div class="group">
@@ -822,6 +827,10 @@ function useUrls() {
 		inline-size: 100%;
 		block-size: calc(100% - var(--preview--header--height));
 		overflow: auto;
+	}
+
+	&.device-presets .container {
+		background-color: var(--theme--background-normal);
 	}
 
 	.content-split {

@@ -1206,8 +1206,9 @@ visual_editor_blocks: Blocks
 visual_editor_no_block_lists: No block lists found on this page.
 visual_editor_delete_block: Delete this block?
 visual_editor_drag_block: Drag to move
-visual_editor_insert_into: Adds to the end of {list}
-visual_editor_insert_after: Adds to {list} after "{block}"
+visual_editor_item_unavailable: This item couldn't be loaded. It may have been deleted, or you may not have access to it.
+visual_editor_palette_hint: Drag onto the page, or click to add
+visual_editor_insert_after: Adds after "{block}"
 visual_editor_outline: Outline
 visual_editor_fields: Fields
 toggle_fields_panel: Toggle Fields Panel

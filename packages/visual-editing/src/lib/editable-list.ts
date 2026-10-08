@@ -13,10 +13,19 @@ export class EditableList {
 
 	onSaved: EditableElementOptions['onSaved'] = undefined;
 
-	constructor(element: HTMLElement) {
+	/** `key` should stay the same when the site re-mounts the list, so the editor keeps its selection */
+	constructor(element: HTMLElement, key: string = crypto.randomUUID()) {
 		this.element = element;
-		this.key = crypto.randomUUID();
+		this.key = key;
 		this.config = EditableList.listAttrToObject(element.dataset[EditableList.LIST_DATASET]!);
+	}
+
+	/** Collection, item, and field, plus a count for the same list rendered more than once */
+	static stableKey(config: ListConfig, takenKeys: string[]) {
+		const base = `${config.collection}:${config.item}:${config.field}`;
+		let index = 0;
+		while (takenKeys.includes(`${base}#${index}`)) index++;
+		return `${base}#${index}`;
 	}
 
 	static query(): HTMLElement[] {

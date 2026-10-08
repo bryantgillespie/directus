@@ -127,10 +127,6 @@ export class OverlayElement {
 		this.element.classList.toggle(OverlayManager.RECT_HIGHLIGHT_CLASS_NAME, show);
 	}
 
-	toggleInSelection(inSelection: boolean) {
-		this.element.classList.toggle(OverlayManager.RECT_IN_SELECTION_CLASS_NAME, inSelection);
-	}
-
 	toggleHighlightActive(show: boolean) {
 		this.element.classList.toggle(OverlayManager.RECT_HIGHLIGHT_ACTIVE_CLASS_NAME, show);
 	}

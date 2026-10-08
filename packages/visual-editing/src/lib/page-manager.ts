@@ -1,5 +1,12 @@
 export class PageManager {
 	private static navigationInitialized = false;
+	private static timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+	static stop() {
+		if (PageManager.timeoutId) clearTimeout(PageManager.timeoutId);
+		PageManager.timeoutId = null;
+		PageManager.navigationInitialized = false;
+	}
 
 	static onNavigation(callback: (data: { url: string; title: string }) => void) {
 		if (PageManager.navigationInitialized) return;
@@ -24,7 +31,7 @@ export class PageManager {
 				lastTitle = title;
 			}
 
-			setTimeout(observeNavigation, changesDetected ? 50 : 200);
+			PageManager.timeoutId = setTimeout(observeNavigation, changesDetected ? 50 : 200);
 		};
 
 		observeNavigation();

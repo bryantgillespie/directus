@@ -13,9 +13,9 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionsStore } from '@/stores/collections';
 import { hideDragImage } from '@/utils/hide-drag-image';
 
-const { list, lists, rowInfo, selected, disabled, getSchema, getListLabel } = defineProps<{
+const { list, childLists, rowInfo, selected, disabled, getSchema, getListLabel } = defineProps<{
 	list: ListData;
-	lists: ListData[];
+	childLists: Map<string, ListData[]>;
 	rowInfo: Record<string, RowInfo>;
 	selected: SelectRowData;
 	disabled: boolean;
@@ -49,7 +49,7 @@ function getRowIcon(row: string) {
 }
 
 function getChildLists(row: string) {
-	return lists.filter((child) => child.parent?.key === list.key && child.parent.row === row);
+	return childLists.get(`${list.key}:${row}`) ?? [];
 }
 
 function isSelected(row: string) {
@@ -116,12 +116,12 @@ function isSelected(row: string) {
 						</button>
 					</div>
 
-					<div v-if="getChildLists(row).length" class="children">
+					<div v-if="childLists.has(`${list.key}:${row}`)" class="children">
 						<BlockOutlineList
 							v-for="child in getChildLists(row)"
 							:key="child.key"
 							:list="child"
-							:lists
+							:child-lists
 							:row-info
 							:selected
 							:disabled

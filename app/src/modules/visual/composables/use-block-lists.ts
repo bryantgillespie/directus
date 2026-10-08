@@ -1,5 +1,5 @@
 import type { ContentVersion, PrimaryKey } from '@directus/types';
-import { getEndpoint } from '@directus/utils';
+import { getEndpoint, getFieldsFromTemplate } from '@directus/utils';
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed, nextTick, type Ref, ref, watch } from 'vue';
 import api from '@/api';
@@ -25,6 +25,14 @@ export type RowInfo = { collection: string; item: PrimaryKey; label: string };
 
 const LABEL_FIELDS = ['title', 'name', 'headline', 'label'];
 
+const AUTO_FIELD_SPECIALS = ['date-created', 'user-created', 'date-updated', 'user-updated'];
+
+/** How many levels of child rows a duplicate copies, e.g. a pricing block (1) and its cards (2) */
+const DUPLICATE_DEPTH = 2;
+
+/** What a save reports back to the site: a list, or a single editable element */
+type SaveTarget = Pick<ListData, 'key' | 'collection' | 'item'>;
+
 type RelationalChange = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
 
 export function useBlockLists({
@@ -34,7 +42,7 @@ export function useBlockLists({
 }: {
 	version: Ref<Pick<ContentVersion, 'key'> | null>;
 	switchToDraft: () => Promise<void>;
-	onSaved: (list: ListData) => void;
+	onSaved: (target: SaveTarget) => void;
 }) {
 	const relationsStore = useRelationsStore();
 	const collectionsStore = useCollectionsStore();
@@ -44,6 +52,12 @@ export function useBlockLists({
 	const selected = ref<SelectRowData>(null);
 	const rowInfo = ref<Record<string, RowInfo>>({});
 	const saving = ref(false);
+	/** The last item whose fields were saved, so a fields panel showing it knows to reload */
+	const savedItem = ref<{ collection: string; item: PrimaryKey; seq: number } | null>(null);
+	/** Rows whose labels may have changed with an edit */
+	const staleRows = new Set<string>();
+	/** A just-inserted row to select once the site re-renders with it */
+	const pendingSelect = ref<{ key: string; index: number; count: number } | null>(null);
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
@@ -55,11 +69,15 @@ export function useBlockLists({
 		selected,
 		rowInfo,
 		saving,
+		pendingSelect,
+		savedItem,
 		getSchema,
 		getListLabel,
 		reorder,
 		remove,
 		insert,
+		duplicate,
+		getStarterValues,
 		updateRow,
 		updateItem,
 	};
@@ -111,39 +129,48 @@ export function useBlockLists({
 		return `${list.key}:${row}`;
 	}
 
+	/**
+	 * Fetches labels for rows that don't have one yet, plus rows edited since. A reorder or an unchanged
+	 * list costs nothing, and only the fields a label needs are requested.
+	 */
 	async function fetchRowInfo() {
-		const info: Record<string, RowInfo> = {};
+		const pending = supportedLists.value
+			.map((list) => ({
+				list,
+				rows: list.rows.filter((row) => !rowInfo.value[rowKey(list, row)] || staleRows.has(rowKey(list, row))),
+			}))
+			.filter(({ rows }) => rows.length > 0);
+
+		pending.forEach(({ list, rows }) => rows.forEach((row) => staleRows.delete(rowKey(list, row))));
+
+		const fetched: Record<string, RowInfo> = {};
 
 		await Promise.all(
-			supportedLists.value.map(async (list) => {
+			pending.map(async ({ list, rows }) => {
 				const schema = getSchema(list)!;
-				if (list.rows.length === 0) return;
 
 				const fields =
 					schema.type === 'm2a'
 						? [
 								schema.rowPrimaryKey,
 								schema.collectionField!,
-								...schema.allowedCollections.map((collection) => `${schema.junctionField}:${collection}.*`),
+								...schema.allowedCollections.flatMap((collection) =>
+									getLabelFields(collection).map((field) => `${schema.junctionField}:${collection}.${field}`),
+								),
 							]
-						: ['*'];
+						: [schema.rowPrimaryKey, ...getLabelFields(schema.rowCollection)];
 
 				try {
 					const response = await api.get(getEndpoint(schema.rowCollection), {
-						params: {
-							filter: { [schema.rowPrimaryKey]: { _in: list.rows } },
-							fields,
-							limit: -1,
-						},
+						params: { filter: { [schema.rowPrimaryKey]: { _in: rows } }, fields, limit: -1 },
 					});
 
 					for (const row of response.data.data as Record<string, any>[]) {
 						const collection = schema.type === 'm2a' ? row[schema.collectionField!] : schema.rowCollection;
 						const item = schema.type === 'm2a' ? row[schema.junctionField!] : row;
-
 						const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
 
-						info[rowKey(list, String(row[schema.rowPrimaryKey]))] = {
+						fetched[rowKey(list, String(row[schema.rowPrimaryKey]))] = {
 							collection,
 							item: item?.[itemPrimaryKey],
 							label: getRowLabel(collection, item),
@@ -155,7 +182,23 @@ export function useBlockLists({
 			}),
 		);
 
-		rowInfo.value = info;
+		// Merged against the lists as they are now, since they may have changed while this was in flight
+		const onPage = new Set(supportedLists.value.flatMap((list) => list.rows.map((row) => rowKey(list, row))));
+
+		const next = Object.fromEntries(
+			Object.entries({ ...rowInfo.value, ...fetched }).filter(([key]) => onPage.has(key)),
+		);
+
+		const changed = Object.keys(fetched).length > 0 || Object.keys(next).length !== Object.keys(rowInfo.value).length;
+
+		if (changed) rowInfo.value = next;
+	}
+
+	function getLabelFields(collection: string) {
+		const primaryKey = fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
+		const template = collectionsStore.getCollection(collection)?.meta?.display_template;
+		const fallback = LABEL_FIELDS.filter((field) => fieldsStore.getField(collection, field));
+		return [...new Set([primaryKey, ...getFieldsFromTemplate(template), ...fallback])];
 	}
 
 	function getRowLabel(collection: string, item: Record<string, any> | null) {
@@ -199,7 +242,87 @@ export function useBlockLists({
 			[schema.sortField]: i < index ? i + 1 : i + 2,
 		}));
 
-		await save(list, { create: [created], update, delete: [] });
+		pendingSelect.value = { key: list.key, index, count: list.rows.length + 1 };
+		const ok = await save(list, { create: [created], update, delete: [] });
+		if (!ok) pendingSelect.value = null;
+	}
+
+	async function duplicate(list: ListData, row: string) {
+		const schema = getSchema(list)!;
+		const info = rowInfo.value[rowKey(list, row)];
+		if (!info) return;
+
+		try {
+			// For O2M rows the copy gets its parent from the insert, so the old foreign key is dropped
+			const omit = schema.type === 'o2m' ? getForeignKeys(list) : [];
+			const copy = await copyItem(info.collection, info.item, DUPLICATE_DEPTH, omit);
+			await insert(list, info.collection, copy, list.rows.indexOf(row) + 1);
+		} catch (error) {
+			unexpectedError(error);
+		}
+	}
+
+	/**
+	 * Placeholder text for a new block's text fields, like Puck's defaultProps, so a dropped block shows
+	 * up on the page with something to click and edit. Fields with a database default keep it.
+	 */
+	function getStarterValues(collection: string) {
+		const values: Record<string, string> = {};
+
+		for (const field of fieldsStore.getFieldsForCollection(collection)) {
+			if (!['string', 'text'].includes(field.type) || field.schema?.is_primary_key) continue;
+			if (field.schema?.default_value != null || field.meta?.hidden || field.meta?.readonly) continue;
+
+			const text = field.meta?.options?.placeholder || field.name;
+
+			if (field.meta?.interface === 'input-rich-text-html') values[field.field] = `<p>${text}</p>`;
+			else if ([null, undefined, 'input', 'input-multiline', 'input-rich-text-md'].includes(field.meta?.interface))
+				values[field.field] = text;
+		}
+
+		return values;
+	}
+
+	function getForeignKeys(list: ListData) {
+		return relationsStore
+			.getRelationsForField(list.collection, list.field)
+			.filter((relation) => relation.meta?.one_field === list.field)
+			.map((relation) => relation.field);
+	}
+
+	/** Reads an item as a create payload, copying its O2M children instead of moving them */
+	async function copyItem(collection: string, primaryKey: PrimaryKey, depth: number, omit: string[] = []) {
+		const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(primaryKey)}`, {
+			params: { fields: ['*'] },
+		});
+
+		const item: Record<string, any> = response.data.data;
+		const copy: Record<string, any> = {};
+
+		for (const field of fieldsStore.getFieldsForCollection(collection)) {
+			const value = item[field.field];
+
+			if (value === undefined || field.schema?.is_primary_key || omit.includes(field.field)) continue;
+			if (AUTO_FIELD_SPECIALS.some((special) => field.meta?.special?.includes(special))) continue;
+
+			const o2m = relationsStore
+				.getRelationsForField(collection, field.field)
+				.find((relation) => relation.related_collection === collection && relation.meta?.one_field === field.field);
+
+			if (o2m) {
+				if (depth > 0 && Array.isArray(value)) {
+					copy[field.field] = await Promise.all(
+						value.map((child) => copyItem(o2m.collection, child, depth - 1, [o2m.field])),
+					);
+				}
+
+				continue;
+			}
+
+			copy[field.field] = value;
+		}
+
+		return copy;
 	}
 
 	async function updateRow(list: ListData, row: string, edits: Record<string, any>) {
@@ -211,20 +334,37 @@ export function useBlockLists({
 
 		const update =
 			schema.type === 'm2a'
-				? { [schema.rowPrimaryKey]: row, [schema.junctionField!]: { [itemPrimaryKey]: info.item, ...edits } }
+				? {
+						[schema.rowPrimaryKey]: row,
+						// Directus needs the collection alongside a nested M2A item update
+						[schema.collectionField!]: info.collection,
+						[schema.junctionField!]: { [itemPrimaryKey]: info.item, ...edits },
+					}
 				: { [schema.rowPrimaryKey]: row, ...edits };
 
-		return save(list, { create: [], update: [update], delete: [] });
+		const ok = await save(list, { create: [], update: [update], delete: [] });
+
+		if (ok) {
+			markSaved(info.collection, info.item);
+			staleRows.add(rowKey(list, row));
+			fetchRowInfo();
+		}
+
+		return ok;
 	}
 
-	/** Saves edits to the item that owns a top-level list, e.g. the page itself */
-	async function updateItem(list: ListData, edits: Record<string, any>) {
+	function markSaved(collection: string, item: PrimaryKey) {
+		savedItem.value = { collection, item, seq: (savedItem.value?.seq ?? 0) + 1 };
+	}
+
+	/** Saves edits straight to an item, e.g. the page that owns the top-level list */
+	async function updateItem(target: SaveTarget, edits: Record<string, any>) {
 		saving.value = true;
 
 		try {
-			await write(list.collection, list.item, edits);
-			onSaved(list);
-			fetchRowInfo();
+			await write(target.collection, target.item, edits);
+			onSaved(target);
+			markSaved(target.collection, target.item);
 			return true;
 		} catch (error) {
 			unexpectedError(error);
@@ -261,7 +401,11 @@ export function useBlockLists({
 
 				const row =
 					parentSchema.type === 'm2a'
-						? { [parentSchema.rowPrimaryKey]: target.parent.row, [parentSchema.junctionField!]: item }
+						? {
+								[parentSchema.rowPrimaryKey]: target.parent.row,
+								[parentSchema.collectionField!]: target.collection,
+								[parentSchema.junctionField!]: item,
+							}
 						: item;
 
 				payload = { [parentList.field]: { create: [], update: [row], delete: [] } };
@@ -270,7 +414,6 @@ export function useBlockLists({
 
 			await write(target.collection, target.item, payload);
 			onSaved(list);
-			fetchRowInfo();
 			return true;
 		} catch (error) {
 			unexpectedError(error);

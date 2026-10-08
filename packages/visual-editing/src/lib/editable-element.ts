@@ -20,9 +20,13 @@ export class EditableElement {
 	overlayElement?: OverlayElement;
 
 	rect?: DOMRect;
+	/** Inside a block row, which has no field overlay */
+	inRow = false;
 	hover = false;
 	disabled = false;
 	onSaved: EditableElementOptions['onSaved'] = undefined;
+	/** Set by the editor for single plain text fields, which can be edited in place */
+	inline = false;
 
 	/** Text shown before a preview replaced it, so a cancelled edit can restore it */
 	private previewOriginal: string | null = null;
@@ -40,6 +44,11 @@ export class EditableElement {
 		if (this.activated) return;
 		this.activated = true;
 
+		// Fields in blocks are edited through the block chrome, so they skip the overlay, its hover
+		// listeners, and its per-frame position tracking entirely
+		this.inRow = !!this.element.closest('[data-directus-row]');
+		if (this.inRow) return;
+
 		this.boundMouseenter = this.onMouseenter.bind(this);
 		this.boundMouseleave = this.onMouseleave.bind(this);
 		this.element.addEventListener('mouseenter', this.boundMouseenter);
@@ -49,7 +58,7 @@ export class EditableElement {
 		this.overlayElement = new OverlayElement();
 		this.overlayElement.setCustomClass(this.customClass);
 		this.overlayElement.updateRect(this.rect);
-		this.overlayElement.editButton.addEventListener('click', this.onClickEdit.bind(this));
+		this.overlayElement.editButton.addEventListener('click', this.edit.bind(this));
 		this.overlayElement.aiButton?.addEventListener('click', this.onClickAddToContext.bind(this));
 
 		// @ts-expect-error
@@ -149,7 +158,7 @@ export class EditableElement {
 		this.previewOriginal = null;
 	}
 
-	private getTextNode() {
+	getTextNode() {
 		const nodes = this.element.childNodes;
 		if (nodes.length !== 1 || nodes[0]!.nodeType !== Node.TEXT_NODE) return null;
 		return nodes[0] as Text;
@@ -161,12 +170,20 @@ export class EditableElement {
 		this.element.removeEventListener('mouseleave', this.boundMouseleave!);
 	}
 
-	private onClickEdit() {
+	/** Whether the editor allowed editing this element */
+	isActive() {
+		return this.activated && !this.disabled;
+	}
+
+	/** Asks the editor to open its edit popover for this element */
+	edit() {
+		this.rect = this.element.getBoundingClientRect();
 		new DirectusFrame().send('edit', { key: this.key, editConfig: this.editConfig, rect: this.rect });
 	}
 
 	private onClickAddToContext(event: MouseEvent) {
 		event.stopPropagation();
+		this.rect = this.element.getBoundingClientRect();
 		new DirectusFrame().send('addToContext', { key: this.key, editConfig: this.editConfig, rect: this.rect });
 	}
 
@@ -183,7 +200,7 @@ export class EditableElement {
 
 		this.hover = hover;
 		this.setParentsHover();
-		this.overlayElement!.toggleHover(hover);
+		this.overlayElement?.toggleHover(hover);
 	}
 
 	private setParentsHover() {
@@ -193,7 +210,7 @@ export class EditableElement {
 			const otherElements = hoveredItems.filter((item) => item.element !== hoveredItem.element);
 			const isParentElement = otherElements.some((el) => hoveredItem.element.contains(el.element));
 
-			hoveredItem.overlayElement!.toggleParentHover(isParentElement);
+			hoveredItem.overlayElement?.toggleParentHover(isParentElement);
 		});
 	}
 

@@ -9,8 +9,10 @@ import type {
 	CheckFieldAccessData,
 	EditConfig,
 	HighlightElementData,
+	InlineEditData,
 	ListData,
 	MoveRowData,
+	PaletteTargetData,
 	PreviewData,
 	RowLabelsData,
 	RowRef,
@@ -31,6 +33,7 @@ import api from '@/api';
 import VButton from '@/components/v-button.vue';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { useCollectionsStore } from '@/stores/collections';
+import { useFieldsStore } from '@/stores/fields';
 import { useNotificationsStore } from '@/stores/notifications';
 import { usePermissionsStore } from '@/stores/permissions';
 import { useServerStore } from '@/stores/server';
@@ -54,6 +57,9 @@ const emit = defineEmits<{
 	selectRow: [data: SelectRowData];
 	moveRow: [data: MoveRowData];
 	removeRow: [data: RowRef];
+	duplicateRow: [data: RowRef];
+	inlineEdit: [data: InlineEditData];
+	paletteTarget: [data: PaletteTargetData];
 	saved: [data: { collection: string; primaryKey: PrimaryKey }];
 	switchVersion: [versionKey: ContentVersion['key'], onSwitched: () => void];
 }>();
@@ -75,10 +81,18 @@ const {
 	onClickEdit,
 } = useItemWithEdits();
 
-const { sendSaved, sendHighlightElement, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder } =
-	useWebsiteFrame({ onClickEdit });
+const {
+	sendSaved,
+	sendHighlightElement,
+	sendSelectRow,
+	sendHoverRow,
+	sendPreview,
+	sendRowLabels,
+	sendRowOrder,
+	sendPaletteDrag,
+} = useWebsiteFrame({ onClickEdit });
 
-defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder });
+defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder, sendPaletteDrag });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
 
@@ -98,10 +112,14 @@ watch(editOverlayActive, (isActive) => {
 });
 
 function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void }) {
+	/** Measured once per palette drag; the frame doesn't move while dragging */
+	let paletteFrameBox: { rect: DOMRect; scale: number } | null = null;
+
 	const serverStore = useServerStore();
 	const userStore = useUserStore();
 	const permissionsStore = usePermissionsStore();
 	const collectionsStore = useCollectionsStore();
+	const fieldsStore = useFieldsStore();
 	const contextStore = useAiContextStore();
 	const { stageVisualElement } = useContextStaging();
 
@@ -139,6 +157,9 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (action === 'moveRow') emit('moveRow', data as MoveRowData);
 
 		if (action === 'removeRow') emit('removeRow', data as RowRef);
+		if (action === 'duplicateRow') emit('duplicateRow', data as RowRef);
+		if (action === 'inlineEdit') emit('inlineEdit', data as InlineEditData);
+		if (action === 'paletteTarget') emit('paletteTarget', data as PaletteTargetData);
 	});
 
 	watch(
@@ -148,7 +169,16 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		},
 	);
 
-	return { sendSaved, sendHighlightElement, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder };
+	return {
+		sendSaved,
+		sendHighlightElement,
+		sendSelectRow,
+		sendHoverRow,
+		sendPreview,
+		sendRowLabels,
+		sendRowOrder,
+		sendPaletteDrag,
+	};
 
 	function receiveNavigation(data: unknown) {
 		const { url, title } = data as NavigationData;
@@ -166,8 +196,36 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 			return;
 		}
 
-		const permittedKeys = elements.filter((element) => hasAnyUpdatableField(element)).map(({ key }) => key);
-		send('activateElements', permittedKeys);
+		const permitted = elements.filter((element) => hasAnyUpdatableField(element));
+
+		send(
+			'activateElements',
+			permitted.map(({ key }) => key),
+		);
+
+		// Pages repeat the same few fields hundreds of times, and each store lookup scans every field
+		const plainText = new Map<string, boolean>();
+
+		send(
+			'inlineElements',
+			permitted
+				.filter(({ collection, fields }) => {
+					if (fields.length !== 1) return false;
+
+					const cacheKey = `${collection}:${fields[0]}`;
+					if (!plainText.has(cacheKey)) plainText.set(cacheKey, isPlainTextField(collection, fields[0]!));
+					return plainText.get(cacheKey);
+				})
+				.map(({ key }) => key),
+		);
+	}
+
+	/** Single text fields with a plain input can be edited in place on the site */
+	function isPlainTextField(collection: string, fieldKey: string) {
+		const field = fieldsStore.getField(collection, fieldKey);
+		if (!field || field.schema?.is_primary_key || !['string', 'text'].includes(field.type)) return false;
+
+		return [null, undefined, 'input', 'input-multiline'].includes(field.meta?.interface);
 	}
 
 	function hasAnyUpdatableField({ collection, item, fields }: CheckFieldAccessData) {
@@ -204,6 +262,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 				edit: t('edit'),
 				addToContext: t('add_to_ai_context'),
 				dragBlock: t('visual_editor_drag_block'),
+				duplicateBlock: t('duplicate'),
 				deleteBlock: t('delete_label'),
 			},
 		});
@@ -253,6 +312,31 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	function sendRowOrder(data: MoveRowData) {
 		send('rowOrder', { key: data.key, rows: [...data.rows] });
+	}
+
+	/** Forwards a palette drag's pointer into the site's viewport, accounting for the frame's zoom */
+	function sendPaletteDrag(pointer: { x: number; y: number; keys: string[] } | null) {
+		if (!pointer || !frameEl) {
+			paletteFrameBox = null;
+			return send('paletteDrag', null);
+		}
+
+		if (!paletteFrameBox) {
+			const rect = frameEl.getBoundingClientRect();
+			paletteFrameBox = { rect, scale: rect.width / frameEl.offsetWidth || 1 };
+		}
+
+		const { rect, scale } = paletteFrameBox;
+
+		const inside =
+			pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom;
+
+		send(
+			'paletteDrag',
+			inside
+				? { x: (pointer.x - rect.left) / scale, y: (pointer.y - rect.top) / scale, keys: [...pointer.keys] }
+				: null,
+		);
 	}
 
 	function sendPreview(data: PreviewData) {

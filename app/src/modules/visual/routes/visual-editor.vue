@@ -2,11 +2,19 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type { ListData, MoveRowData, RowLabelsData, RowRef, SelectRowData } from '@directus/visual-editing/types';
+import type {
+	InlineEditData,
+	ListData,
+	MoveRowData,
+	PaletteTargetData,
+	RowLabelsData,
+	RowRef,
+	SelectRowData,
+} from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil } from 'lodash-es';
-import { computed, type ComputedRef, ref, useTemplateRef, watch } from 'vue';
+import { computed, type ComputedRef, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import AiConversation from '@/ai/components/ai-conversation.vue';
@@ -32,6 +40,7 @@ import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
+import { useFieldsStore } from '@/stores/fields';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -53,6 +62,7 @@ const { t } = useI18n();
 const router = useRouter();
 const serverStore = useServerStore();
 const collectionsStore = useCollectionsStore();
+const fieldsStore = useFieldsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
 
@@ -126,7 +136,18 @@ const selectedList = computed(() => {
 	return selected ? (blocks.lists.value.find((list) => list.key === selected.key) ?? null) : null;
 });
 
-const paletteList = computed(() => selectedList.value ?? rootList.value);
+// Joined first so the array only changes when the fields do, not on every lists message
+const pageListFieldsKey = computed(() => {
+	const root = rootList.value;
+	if (!root) return '';
+
+	return blocks.lists.value
+		.filter((list) => list.collection === root.collection && list.item === root.item)
+		.map((list) => list.field)
+		.join(',');
+});
+
+const pageListFields = computed(() => (pageListFieldsKey.value ? pageListFieldsKey.value.split(',') : []));
 
 /** What the fields panel edits: the selected block, or the page when nothing is selected */
 const fieldsTarget = computed(() => {
@@ -158,6 +179,8 @@ const fieldsTarget = computed(() => {
 		primaryKey: root.item,
 		title: dynamicDisplay.value ?? collectionsStore.getCollection(root.collection)?.name ?? root.collection,
 		parentTitle: null,
+		// The outline already covers the page's block lists
+		hiddenFields: pageListFields.value,
 		save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
 		back: () => {},
 	};
@@ -179,7 +202,7 @@ function clearSelection() {
 	editingLayer.value?.sendSelectRow(null);
 }
 
-const creating = ref<{ list: ListData; collection: string } | null>(null);
+const creating = ref<{ list: ListData; collection: string; index: number } | null>(null);
 
 const creatingActive = computed({
 	get: () => creating.value !== null,
@@ -188,24 +211,117 @@ const creatingActive = computed({
 	},
 });
 
+const paletteDrag = ref<{ label: string; x: number; y: number } | null>(null);
+let paletteTarget: PaletteTargetData = null;
+
+function onPaletteTarget(target: PaletteTargetData) {
+	paletteTarget = target;
+}
+
+function onPaletteDragStart(collection: string, event: PointerEvent) {
+	const keys = blocks.lists.value
+		.filter((list) => blocks.getSchema(list)!.allowedCollections.includes(collection))
+		.map((list) => list.key);
+
+	paletteTarget = null;
+	paletteDrag.value = { label: collectionsStore.getCollection(collection)?.name ?? collection, x: 0, y: 0 };
+
+	let latest: { x: number; y: number } | null = null;
+	let frame: number | null = null;
+
+	// One ghost update and one message per frame, however fast the pointer reports
+	const flush = () => {
+		frame = null;
+		if (!latest || !paletteDrag.value) return;
+
+		paletteDrag.value = { ...paletteDrag.value, ...latest };
+		editingLayer.value?.sendPaletteDrag({ ...latest, keys });
+	};
+
+	const onMove = (moveEvent: PointerEvent) => {
+		latest = { x: moveEvent.clientX, y: moveEvent.clientY };
+		frame ??= requestAnimationFrame(flush);
+	};
+
+	const onKeyDown = (keyEvent: KeyboardEvent) => {
+		if (keyEvent.key === 'Escape') finish(false);
+	};
+
+	const onCancel = () => finish(false);
+
+	const finish = (commit: boolean) => {
+		if (frame !== null) cancelAnimationFrame(frame);
+		window.removeEventListener('pointermove', onMove);
+		window.removeEventListener('pointerup', onUp);
+		window.removeEventListener('pointercancel', onCancel);
+		window.removeEventListener('keydown', onKeyDown);
+		cancelPaletteDrag = null;
+		editingLayer.value?.sendPaletteDrag(null);
+		paletteDrag.value = null;
+
+		const target = paletteTarget;
+		const list = target && blocks.lists.value.find((candidate) => candidate.key === target.key);
+		if (commit && target && list) dropNewBlock(list, collection, target.index);
+	};
+
+	const onUp = () => finish(true);
+
+	window.addEventListener('pointermove', onMove);
+	window.addEventListener('pointerup', onUp);
+	window.addEventListener('pointercancel', onCancel);
+	window.addEventListener('keydown', onKeyDown);
+	cancelPaletteDrag = onCancel;
+	onMove(event);
+}
+
+let cancelPaletteDrag: (() => void) | null = null;
+
+onBeforeUnmount(() => cancelPaletteDrag?.());
+
+/** Like Puck, a dropped block appears right away, unless it has required fields to fill in first */
+function dropNewBlock(list: ListData, collection: string, index: number) {
+	const values = blocks.getStarterValues(collection);
+
+	const needsInput = fieldsStore
+		.getFieldsForCollection(collection)
+		.some(
+			(field) =>
+				field.meta?.required &&
+				!field.schema?.is_primary_key &&
+				field.schema?.default_value == null &&
+				values[field.field] === undefined,
+		);
+
+	if (needsInput) creating.value = { list, collection, index };
+	else blocks.insert(list, collection, values, index);
+}
+
+/** Clicking a block type adds it after the selected block in that list, or at the end */
 function onAdd(list: ListData, collection: string) {
-	creating.value = { list, collection };
+	const selected = blocks.selected.value;
+	const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
+	dropNewBlock(list, collection, selectedIndex === -1 ? list.rows.length : selectedIndex + 1);
 }
 
 function onCreated(edits: Record<string, any>) {
 	if (!creating.value) return;
 
-	const { list, collection } = creating.value;
-	const selected = blocks.selected.value;
-	const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
-	const index = selectedIndex === -1 ? list.rows.length : selectedIndex + 1;
-
+	const { list, collection, index } = creating.value;
 	blocks.insert(list, collection, edits, index);
 	creating.value = null;
 }
 
 function onSiteLists(lists: ListData[]) {
 	blocks.siteLists.value = lists;
+
+	const pending = blocks.pendingSelect.value;
+	const pendingList = pending && lists.find((list) => list.key === pending.key);
+
+	if (pending && pendingList && pendingList.rows.length === pending.count) {
+		blocks.pendingSelect.value = null;
+		onSelectRow(pendingList, pendingList.rows[pending.index]!);
+		return;
+	}
 
 	// The site drops its row highlight when a re-render replaces the row element
 	const selected = blocks.selected.value;
@@ -218,6 +334,8 @@ function onSiteSelectRow(data: SelectRowData) {
 	blocks.selected.value = data;
 }
 
+let lastSentLabels = '';
+
 watch(blocks.rowInfo, (info) => {
 	const labels: RowLabelsData = {};
 
@@ -225,6 +343,10 @@ watch(blocks.rowInfo, (info) => {
 		labels[list.key] = Object.fromEntries(list.rows.map((row) => [row, info[`${list.key}:${row}`]?.label ?? '']));
 	}
 
+	const serialized = JSON.stringify(labels);
+	if (serialized === lastSentLabels) return;
+
+	lastSentLabels = serialized;
 	editingLayer.value?.sendRowLabels(labels);
 });
 
@@ -262,6 +384,25 @@ const removingLabel = computed(() => {
 
 function onRemoveRequest(list: ListData, row: string) {
 	removing.value = { list, row };
+}
+
+function onSiteDuplicateRow({ key, row }: RowRef) {
+	const list = blocks.lists.value.find((candidate) => candidate.key === key);
+	if (list) blocks.duplicate(list, row);
+}
+
+/** Text edited in place on the site: saved through its block when it has one, so drafts nest correctly */
+function onSiteInlineEdit({ key, collection, item, field, value }: InlineEditData) {
+	for (const list of blocks.lists.value) {
+		const row = list.rows.find((candidate) => {
+			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
+			return info?.collection === collection && String(info.item) === String(item);
+		});
+
+		if (row) return blocks.updateRow(list, row, { [field]: value });
+	}
+
+	return blocks.updateItem({ key, collection, item }, { [field]: value });
 }
 
 function onSiteRemoveRow({ key, row }: RowRef) {
@@ -537,13 +678,14 @@ function useVersionSelection() {
 						<div class="panel-content">
 							<BlockPalette
 								v-if="leftTab === 'blocks'"
-								:list="paletteList"
-								:selected-row="selectedList ? blocks.selected.value!.row : null"
+								:lists="blocks.lists.value"
+								:selected="blocks.selected.value"
 								:row-info="blocks.rowInfo.value"
 								:saving="blocks.saving.value"
 								:get-schema="blocks.getSchema"
 								:get-list-label="blocks.getListLabel"
 								@add="onAdd"
+								@drag-start="onPaletteDragStart"
 							/>
 
 							<BlockOutline
@@ -575,7 +717,9 @@ function useVersionSelection() {
 						:primary-key="fieldsTarget.primaryKey"
 						:title="fieldsTarget.title"
 						:parent-title="fieldsTarget.parentTitle"
+						:hidden-fields="fieldsTarget.hiddenFields"
 						:saving="blocks.saving.value"
+						:saved-item="blocks.savedItem.value"
 						@preview="onFieldsPreview"
 						@save="fieldsTarget.save"
 						@back="fieldsTarget.back"
@@ -595,6 +739,9 @@ function useVersionSelection() {
 					@select-row="onSiteSelectRow"
 					@move-row="onSiteMoveRow"
 					@remove-row="onSiteRemoveRow"
+					@duplicate-row="onSiteDuplicateRow"
+					@inline-edit="onSiteInlineEdit"
+					@palette-target="onPaletteTarget"
 					@switch-version="onSwitchVersion"
 				/>
 			</template>
@@ -614,6 +761,14 @@ function useVersionSelection() {
 		>
 			<div id="ve-sidebar-mobile-outlet" class="sidebar-outlet" />
 		</PrivateViewDrawer>
+
+		<div
+			v-if="paletteDrag"
+			class="palette-ghost"
+			:style="{ transform: `translate(${paletteDrag.x + 12}px, ${paletteDrag.y + 12}px)` }"
+		>
+			{{ paletteDrag.label }}
+		</div>
 
 		<BlockRemoveDialog v-model="removeDialogActive" :label="removingLabel" @confirm="confirmRemove" />
 
@@ -650,6 +805,22 @@ function useVersionSelection() {
 
 .sidebar-border {
 	border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+}
+
+.palette-ghost {
+	position: fixed;
+	inset-block-start: 0;
+	inset-inline-start: 0;
+	z-index: 1000;
+	padding: 6px 10px;
+	border-radius: var(--theme--border-radius);
+	background-color: #172940;
+	color: #fff;
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	pointer-events: none;
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
 }
 
 .rail {

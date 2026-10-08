@@ -4,6 +4,7 @@ import { DomObserver } from './lib/dom-observer.ts';
 import { EditableElement } from './lib/editable-element.ts';
 import { EditableList } from './lib/editable-list.ts';
 import { EditableStore } from './lib/editable-store.ts';
+import { InlineEditor } from './lib/inline-editor.ts';
 import { ListStore } from './lib/list-store.ts';
 import { OverlayManager } from './lib/overlay-manager.ts';
 import { PageManager } from './lib/page-manager.ts';
@@ -29,6 +30,10 @@ export async function apply({
 	OverlayManager.addStyles();
 
 	const options = { customClass, onSaved };
+
+	// Sites often call apply() on every render. Once the page-wide setup runs, the observer keeps it in sync.
+	if (!elements && DomObserver.isActive()) return pageWideHandle;
+
 	const scopedItems = registerElements(EditableElement.query(elements), options, !!elements);
 
 	if (elements) {
@@ -53,7 +58,11 @@ export async function apply({
 		onMove: (data) => directusFrame.send('moveRow', data),
 		onSelect: (data) => directusFrame.send('selectRow', data),
 		onRemove: (data) => directusFrame.send('removeRow', data),
+		onDuplicate: (data) => directusFrame.send('duplicateRow', data),
+		onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
 	});
+
+	InlineEditor.start((data) => directusFrame.send('inlineEdit', data));
 
 	ListStore.onRowClick((data) => {
 		BlockOverlay.select(data, false);
@@ -61,6 +70,7 @@ export async function apply({
 	});
 
 	DomObserver.start(() => {
+		InlineEditor.removeDetached();
 		EditableStore.removeDetached();
 		ListStore.removeDetached();
 		BlockOverlay.removeDetached();
@@ -69,16 +79,18 @@ export async function apply({
 		sendLists();
 	});
 
-	return {
-		remove,
-		enable() {
-			EditableStore.enableItems();
-		},
-		disable() {
-			EditableStore.disableItems();
-		},
-	};
+	return pageWideHandle;
 }
+
+const pageWideHandle = {
+	remove,
+	enable() {
+		EditableStore.enableItems();
+	},
+	disable() {
+		EditableStore.disableItems();
+	},
+};
 
 function registerElements(elements: HTMLElement[], options: EditableElementOptions, elementsSpecified: boolean) {
 	const scopedItems: EditableElement[] = [];
@@ -112,7 +124,9 @@ function registerLists({ onSaved }: EditableElementOptions) {
 	EditableList.query().forEach((element) => {
 		if (ListStore.getItem(element)) return;
 
-		const list = new EditableList(element);
+		const config = EditableList.listAttrToObject(element.dataset['directusList']!);
+		const takenKeys = ListStore.getItems().map((item) => item.key);
+		const list = new EditableList(element, EditableList.stableKey(config, takenKeys));
 		if (!list.isValid()) return;
 
 		list.onSaved = onSaved;
@@ -127,6 +141,9 @@ function sendLists() {
 
 export function remove(): void {
 	DomObserver.stop();
+	PageManager.stop();
+	InlineEditor.stop();
+	BlockOverlay.stop();
 	EditableStore.removeItems();
 	ListStore.removeItems();
 }

@@ -3,6 +3,7 @@ import type { ListData, SelectRowData } from './types/index.ts';
 
 export class ListStore {
 	private static items: EditableList[] = [];
+	private static byElement = new WeakMap<Element, EditableList>();
 	private static lastSnapshot = '';
 	private static clickListener: ((event: MouseEvent) => void) | null = null;
 
@@ -10,12 +11,17 @@ export class ListStore {
 		return ListStore.items.find((item) => item.key === key);
 	}
 
+	static getItems() {
+		return ListStore.items;
+	}
+
 	static getItem(element: Element) {
-		return ListStore.items.find((item) => item.element === element);
+		return ListStore.byElement.get(element);
 	}
 
 	static addItem(item: EditableList) {
 		ListStore.items.push(item);
+		ListStore.byElement.set(item.element, item);
 	}
 
 	static removeDetached() {
@@ -26,6 +32,7 @@ export class ListStore {
 		if (ListStore.clickListener) document.removeEventListener('click', ListStore.clickListener, true);
 		ListStore.clickListener = null;
 		ListStore.items = [];
+		ListStore.byElement = new WeakMap();
 		ListStore.lastSnapshot = '';
 	}
 
@@ -68,7 +75,11 @@ export class ListStore {
 			if (!(event.target instanceof Element)) return;
 
 			const data = ListStore.rowFromTarget(event.target);
-			if (data) callback(data);
+			if (!data) return;
+
+			// Like Puck, clicking a block selects it instead of following links or submitting forms
+			event.preventDefault();
+			callback(data);
 		};
 
 		document.addEventListener('click', ListStore.clickListener, true);

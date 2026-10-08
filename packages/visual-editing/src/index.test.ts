@@ -13,7 +13,7 @@ vi.mock('./lib/directus-frame.ts', () => ({
 }));
 
 vi.mock('./lib/page-manager.ts', () => ({
-	PageManager: { onNavigation: vi.fn() },
+	PageManager: { onNavigation: vi.fn(), stop: vi.fn() },
 }));
 
 function createEditableElement(config: EditConfig = { collection: 'articles', item: 1 }) {
