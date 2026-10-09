@@ -51,6 +51,11 @@ export class InlineEditor {
 		InlineEditor.editTarget = null;
 	}
 
+	/** Saves the edit in progress, e.g. when the editor selects another block */
+	static commit() {
+		InlineEditor.end(true);
+	}
+
 	/** Saves an edit whose element the site's re-render removed, since blur doesn't reliably fire then */
 	static removeDetached() {
 		if (InlineEditor.editing && !InlineEditor.editing.item.element.isConnected) InlineEditor.end(true);
@@ -114,6 +119,9 @@ export class InlineEditor {
 	/** Decided on pointerdown, before the click selects the block, so the first click only selects */
 	private static onPointerDown = (event: PointerEvent) => {
 		if (InlineEditor.editing?.item.element.contains(event.target as Node)) return;
+
+		// An edit left open by switching windows ends with the next click elsewhere
+		InlineEditor.end(true);
 		InlineEditor.armed = event.button === 0 ? InlineEditor.findTarget(event.target) : null;
 	};
 
@@ -188,8 +196,9 @@ export class InlineEditor {
 		// Keeps the site's own keyboard shortcuts from firing while typing
 		event.stopPropagation();
 
-		// Enter while an IME is composing confirms the candidate, not the edit
-		if (event.isComposing) return;
+		// Enter while an IME is composing confirms the candidate, not the edit. Safari reports the
+		// confirming Enter with isComposing false, but keyCode 229.
+		if (event.isComposing || event.keyCode === 229) return;
 
 		// Single-line fields: a line break would be dropped on save anyway
 		if (event.key === 'Enter') {
@@ -203,7 +212,10 @@ export class InlineEditor {
 		}
 	};
 
-	private static onBlur = () => InlineEditor.end(true);
+	/** Switching windows blurs too, and shouldn't save half-typed text; the edit stays open instead */
+	private static onBlur = () => {
+		if (document.hasFocus()) InlineEditor.end(true);
+	};
 
 	/**
 	 * Puts the site's original text node back with the new value. Typing can make the browser replace or
@@ -220,17 +232,20 @@ export class InlineEditor {
 		const { element } = item;
 		// Templates often render the text with surrounding whitespace, which isn't part of the value
 		const value = (element.textContent ?? '').trim();
+		const { collection, item: primaryKey, fields } = item.editConfig;
+
+		// Clearing the text cancels, since an empty element collapses and can't be clicked again
+		const save = commit && value !== '' && value !== original.trim() && primaryKey !== null;
 
 		element.removeEventListener('keydown', InlineEditor.onKeyDown);
 		element.removeEventListener('blur', InlineEditor.onBlur);
 		element.removeAttribute('contenteditable');
 		element.classList.remove(InlineEditor.EDITING_CLASS_NAME);
 		element.replaceChildren(text);
-		text.nodeValue = commit && value !== original.trim() ? value : original;
+		text.nodeValue = save ? value : original;
 		window.getSelection()?.removeAllRanges();
 
-		const { collection, item: primaryKey, fields } = item.editConfig;
-		if (!commit || value === original.trim() || primaryKey === null) return;
+		if (!save) return;
 
 		InlineEditor.onCommit?.({ key: item.key, collection, item: primaryKey, field: fields![0]!, value });
 	}
@@ -282,6 +297,8 @@ export class InlineEditor {
 				outline-offset: -2px;
 			}
 			.${InlineEditor.EDITING_CLASS_NAME} {
+				min-width: 2ch;
+				min-height: 1lh;
 				outline: 2px solid ${primary} !important;
 				outline-offset: 2px;
 				border-radius: 2px;

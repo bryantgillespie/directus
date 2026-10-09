@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
-import type { ContentVersion } from '@directus/types';
+import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
 import type {
 	InlineEditData,
+	ListCapabilitiesData,
 	ListData,
 	MoveRowData,
 	PaletteTargetData,
@@ -41,6 +42,7 @@ import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
+import { usePermissionsStore } from '@/stores/permissions';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -63,6 +65,7 @@ const router = useRouter();
 const serverStore = useServerStore();
 const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
+const permissionsStore = usePermissionsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
 
@@ -73,8 +76,14 @@ const showEditableElements = ref(false);
 
 type LeftTab = 'blocks' | 'outline' | 'ai';
 
+const LEFT_PANEL_DEFAULT_WIDTH = 280;
+const LEFT_PANEL_MIN_WIDTH = 220;
+const LEFT_PANEL_MAX_WIDTH = 520;
+
 const chosenLeftTab = ref<LeftTab | null>(null);
+const hoveredTab = ref<LeftTab | null>(null);
 const leftCollapsed = useLocalStorage('visual-editor-left-panel-collapsed', false);
+const leftWidth = useLocalStorage('visual-editor-left-panel-width', LEFT_PANEL_DEFAULT_WIDTH);
 
 const { sidebarSize, sidebarCollapsed, splitterCollapsed, mobileDrawerOpen, aiButtonHovering } = useAiSidebar(isMobile);
 
@@ -92,6 +101,7 @@ const editingLayer = useTemplateRef<InstanceType<typeof EditingLayer>>('editing-
 
 const blocks = useBlockLists({
 	version: selectedVersion,
+	canUseDraft: isVersionSelectable,
 	switchToDraft: () => new Promise<void>((resolve) => onSwitchVersion(VERSION_KEY_DRAFT, resolve)),
 	onSaved: (list) =>
 		editingLayer.value?.sendSaved({ key: list.key, collection: list.collection, item: list.item, payload: {} }),
@@ -118,6 +128,29 @@ const leftTab = computed(() => {
 	if (chosenLeftTab.value && available.includes(chosenLeftTab.value)) return chosenLeftTab.value;
 	return available[0] === 'blocks' ? 'outline' : (available[0] ?? null);
 });
+
+/** Captures the pointer so the drag keeps going over the site's frame */
+function onLeftResizeStart(event: PointerEvent) {
+	if (event.button !== 0) return;
+
+	const handle = event.currentTarget as HTMLElement;
+	const startX = event.clientX;
+	const startWidth = leftWidth.value;
+	handle.setPointerCapture(event.pointerId);
+
+	const onMove = (moveEvent: PointerEvent) => {
+		const width = startWidth + moveEvent.clientX - startX;
+		leftWidth.value = Math.round(Math.min(LEFT_PANEL_MAX_WIDTH, Math.max(LEFT_PANEL_MIN_WIDTH, width)));
+	};
+
+	const onEnd = () => {
+		handle.removeEventListener('pointermove', onMove);
+		handle.removeEventListener('lostpointercapture', onEnd);
+	};
+
+	handle.addEventListener('pointermove', onMove);
+	handle.addEventListener('lostpointercapture', onEnd);
+}
 
 function toggleLeftTab(tab: LeftTab) {
 	if (!leftCollapsed.value && leftTab.value === tab) {
@@ -166,6 +199,9 @@ const fieldsTarget = computed(() => {
 			primaryKey: info.item,
 			title: info.label,
 			parentTitle: parentTitle ?? dynamicDisplay.value ?? collectionsStore.getCollection(list.collection)?.name,
+			// Lists of blocks inside this one are edited in the outline
+			hiddenFields: blocks.getListFields(info.collection),
+			read: () => blocks.readRow(list, selected.row),
 			save: (edits: Record<string, any>) => blocks.updateRow(list, selected.row, edits),
 			back: () => (parentList ? onSelectRow(parentList, list.parent!.row) : clearSelection()),
 		};
@@ -181,6 +217,7 @@ const fieldsTarget = computed(() => {
 		parentTitle: null,
 		// The outline already covers the page's block lists
 		hiddenFields: pageListFields.value,
+		read: () => blocks.readItem(root),
 		save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
 		back: () => {},
 	};
@@ -220,7 +257,7 @@ function onPaletteTarget(target: PaletteTargetData) {
 
 function onPaletteDragStart(collection: string, event: PointerEvent) {
 	const keys = blocks.lists.value
-		.filter((list) => blocks.getSchema(list)!.allowedCollections.includes(collection))
+		.filter((list) => blocks.getCreatableCollections(list).includes(collection))
 		.map((list) => list.key);
 
 	paletteTarget = null;
@@ -235,7 +272,8 @@ function onPaletteDragStart(collection: string, event: PointerEvent) {
 		if (!latest || !paletteDrag.value) return;
 
 		paletteDrag.value = { ...paletteDrag.value, ...latest };
-		editingLayer.value?.sendPaletteDrag({ ...latest, keys });
+		// Off the site there's nowhere to drop, whatever the site last reported
+		if (!editingLayer.value?.sendPaletteDrag({ ...latest, keys })) paletteTarget = null;
 	};
 
 	const onMove = (moveEvent: PointerEvent) => {
@@ -250,7 +288,11 @@ function onPaletteDragStart(collection: string, event: PointerEvent) {
 	const onCancel = () => finish(false);
 
 	const finish = (commit: boolean) => {
-		if (frame !== null) cancelAnimationFrame(frame);
+		if (frame !== null) {
+			cancelAnimationFrame(frame);
+			if (commit) flush();
+		}
+
 		window.removeEventListener('pointermove', onMove);
 		window.removeEventListener('pointerup', onUp);
 		window.removeEventListener('pointercancel', onCancel);
@@ -278,19 +320,21 @@ let cancelPaletteDrag: (() => void) | null = null;
 
 onBeforeUnmount(() => cancelPaletteDrag?.());
 
+const AUTO_SPECIALS = new Set(['uuid', 'date-created', 'user-created', 'date-updated', 'user-updated']);
+
 /** Like Puck, a dropped block appears right away, unless it has required fields to fill in first */
 function dropNewBlock(list: ListData, collection: string, index: number) {
 	const values = blocks.getStarterValues(collection);
+	// Set by the insert itself
+	const setByInsert = new Set(blocks.getInsertFields(list));
 
-	const needsInput = fieldsStore
-		.getFieldsForCollection(collection)
-		.some(
-			(field) =>
-				field.meta?.required &&
-				!field.schema?.is_primary_key &&
-				field.schema?.default_value == null &&
-				values[field.field] === undefined,
-		);
+	const needsInput = fieldsStore.getFieldsForCollection(collection).some((field) => {
+		if (field.schema?.is_primary_key || setByInsert.has(field.field) || values[field.field] !== undefined) return false;
+		if (field.schema?.default_value != null || field.meta?.special?.some((special) => AUTO_SPECIALS.has(special))) return false;
+
+		// A NOT NULL column without a default fails the insert just like a required field
+		return field.meta?.required || (field.schema && !field.schema.is_nullable);
+	});
 
 	if (needsInput) creating.value = { list, collection, index };
 	else blocks.insert(list, collection, values, index);
@@ -334,25 +378,48 @@ function onSiteSelectRow(data: SelectRowData) {
 	blocks.selected.value = data;
 }
 
-let lastSentLabels = '';
-
-watch(blocks.rowInfo, (info) => {
+// Sent on every lists message too, since a reloaded site starts without them
+watch([blocks.siteLists, blocks.rowInfo, isMobile, blocks.draftRows], ([, info]) => {
 	const labels: RowLabelsData = {};
 
 	for (const list of blocks.lists.value) {
 		labels[list.key] = Object.fromEntries(list.rows.map((row) => [row, info[`${list.key}:${row}`]?.label ?? '']));
 	}
 
-	const serialized = JSON.stringify(labels);
-	if (serialized === lastSentLabels) return;
-
-	lastSentLabels = serialized;
 	editingLayer.value?.sendRowLabels(labels);
+	editingLayer.value?.sendListCapabilities(getListCapabilities());
+	editingLayer.value?.sendDraftRows(blocks.draftRows.value);
 });
+
+/**
+ * What the user may do in each list; lists left out (unsupported ones) get no block controls on the site.
+ * The mobile layout has no panels to edit a block in, so it gets none.
+ */
+function getListCapabilities() {
+	const capabilities: ListCapabilitiesData = {};
+	if (isMobile.value) return capabilities;
+
+	for (const list of blocks.lists.value) {
+		const { rowCollection } = blocks.getSchema(list)!;
+
+		capabilities[list.key] = {
+			move: permissionsStore.hasPermission(rowCollection, 'update'),
+			duplicate: blocks.getCreatableCollections(list).length > 0,
+			remove: permissionsStore.hasPermission(rowCollection, 'delete'),
+		};
+	}
+
+	return capabilities;
+}
 
 function onSiteMoveRow({ key, rows }: MoveRowData) {
 	const list = blocks.lists.value.find((candidate) => candidate.key === key);
-	if (list) reorder(list, rows);
+	if (!list) return;
+
+	// A move from a stale view of the list would drop or repeat rows, so the site is put back instead
+	const same = rows.length === list.rows.length && rows.every((row) => list.rows.includes(row));
+	if (same) reorder(list, rows);
+	else editingLayer.value?.sendRowOrder({ key: list.key, rows: [...list.rows] });
 }
 
 function onOutlineReorder(list: ListData, rows: string[]) {
@@ -402,7 +469,31 @@ function onSiteInlineEdit({ key, collection, item, field, value }: InlineEditDat
 		if (row) return blocks.updateRow(list, row, { [field]: value });
 	}
 
+	// A block not found yet (labels still loading) would otherwise be written live, around the draft
+	if (blocks.isBlockCollection(collection)) {
+		editingLayer.value?.sendSaved({ key, collection, item, payload: {} });
+		return false;
+	}
+
 	return blocks.updateItem({ key, collection, item }, { [field]: value });
+}
+
+/** A block's fields on a versioned page are edited in the panel, which reads and saves them through the draft */
+function editInPanel(collection: string, item: PrimaryKey) {
+	for (const list of blocks.lists.value) {
+		const row = list.rows.find((candidate) => {
+			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
+			return info?.collection === collection && String(info.item) === String(item);
+		});
+
+		if (!row || !blocks.savesToDraft(list)) continue;
+
+		onSelectRow(list, row);
+		sidebarCollapsed.value = false;
+		return true;
+	}
+
+	return false;
 }
 
 function onSiteRemoveRow({ key, row }: RowRef) {
@@ -420,6 +511,23 @@ function onOutlineHover(list: ListData | null, row: string | null) {
 	editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
 }
 
+function resetBlocks() {
+	cancelPaletteDrag?.();
+	blocks.siteLists.value = [];
+	blocks.selected.value = null;
+	blocks.pendingSelect.value = null;
+	creating.value = null;
+	removing.value = null;
+}
+
+function getPath(url: string) {
+	try {
+		return new URL(url).pathname;
+	} catch {
+		return url;
+	}
+}
+
 function onSelectRow(list: ListData, row: string) {
 	blocks.selected.value = { key: list.key, row };
 	editingLayer.value?.sendSelectRow(blocks.selected.value);
@@ -427,11 +535,17 @@ function onSelectRow(list: ListData, row: string) {
 
 function usePageInfo() {
 	const dynamicDisplay = ref<string>();
+	let lastPath: string | null = null;
 
 	return { dynamicDisplay, onNavigation };
 
 	function onNavigation(data: NavigationData) {
 		dynamicDisplay.value = data.title;
+
+		// Another page in the frame: what's on screen belongs to the old one until the new one reports in
+		if (lastPath !== null && getPath(data.url) !== lastPath) resetBlocks();
+		lastPath = getPath(data.url);
+
 		router.replace(getUrlRoute(data.url));
 	}
 }
@@ -666,12 +780,15 @@ function useVersionSelection() {
 						class="rail-button"
 						:class="{ active: !leftCollapsed && leftTab === tab.value }"
 						@click="toggleLeftTab(tab.value)"
+						@mouseenter="hoveredTab = tab.value"
+						@mouseleave="hoveredTab = null"
 					>
-						<VIcon :name="tab.icon" outline />
+						<AiMagicButton v-if="tab.value === 'ai'" class="ai-magic-button" :animate="hoveredTab === 'ai'" />
+						<VIcon v-else :name="tab.icon" outline />
 					</button>
 				</nav>
 
-				<div v-show="!leftCollapsed" class="left-panel">
+				<div v-show="!leftCollapsed" class="left-panel" :style="{ inlineSize: `${leftWidth}px` }">
 					<template v-if="leftTab === 'blocks' || leftTab === 'outline'">
 						<div class="panel-title">{{ leftTabs.find((tab) => tab.value === leftTab)?.label }}</div>
 
@@ -682,7 +799,7 @@ function useVersionSelection() {
 								:selected="blocks.selected.value"
 								:row-info="blocks.rowInfo.value"
 								:saving="blocks.saving.value"
-								:get-schema="blocks.getSchema"
+								:get-creatable-collections="blocks.getCreatableCollections"
 								:get-list-label="blocks.getListLabel"
 								@add="onAdd"
 								@drag-start="onPaletteDragStart"
@@ -694,11 +811,13 @@ function useVersionSelection() {
 								:row-info="blocks.rowInfo.value"
 								:selected="blocks.selected.value"
 								:saving="blocks.saving.value"
-								:get-schema="blocks.getSchema"
+								:get-creatable-collections="blocks.getCreatableCollections"
 								:get-list-label="blocks.getListLabel"
+								:get-rows="blocks.getRows"
 								@select="onSelectRow"
 								@reorder="onOutlineReorder"
 								@remove="onRemoveRequest"
+								@duplicate="blocks.duplicate"
 								@hover="onOutlineHover"
 								@add="onAdd"
 							/>
@@ -706,6 +825,14 @@ function useVersionSelection() {
 					</template>
 
 					<div v-show="leftTab === 'ai'" id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
+
+					<div
+						class="left-resize"
+						role="separator"
+						aria-orientation="vertical"
+						@pointerdown="onLeftResizeStart"
+						@dblclick="leftWidth = LEFT_PANEL_DEFAULT_WIDTH"
+					/>
 				</div>
 			</template>
 
@@ -720,8 +847,9 @@ function useVersionSelection() {
 						:hidden-fields="fieldsTarget.hiddenFields"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
+						:read="fieldsTarget.read"
+						:save="fieldsTarget.save"
 						@preview="onFieldsPreview"
-						@save="fieldsTarget.save"
 						@back="fieldsTarget.back"
 					/>
 				</div>
@@ -734,6 +862,9 @@ function useVersionSelection() {
 					:frame-el
 					:show-editable-elements
 					:version="selectedVersion"
+					:is-block-collection="blocks.isBlockCollection"
+					:edit-in-panel="editInPanel"
+					:save-to-version="(collection, item, edits) => blocks.updateItem({ key: '', collection, item }, edits)"
 					@navigation="onNavigation"
 					@lists="onSiteLists"
 					@select-row="onSiteSelectRow"
@@ -855,13 +986,40 @@ function useVersionSelection() {
 }
 
 .left-panel {
+	position: relative;
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
-	inline-size: 280px;
 	background-color: var(--theme--sidebar--background);
 	font-family: var(--theme--sidebar--font-family);
 	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+}
+
+.left-resize {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: -4px;
+	z-index: 8;
+	inline-size: 8px;
+	cursor: col-resize;
+	touch-action: none;
+
+	&::after {
+		content: '';
+		position: absolute;
+		inset-block: 0;
+		inset-inline-start: calc(4px - var(--drag-handle-width) / 2);
+		inline-size: var(--drag-handle-width);
+		background: var(--theme--primary);
+		opacity: 0;
+		transition: opacity var(--fast) var(--transition);
+	}
+
+	&:hover::after,
+	&:active::after {
+		opacity: 1;
+		transition-delay: var(--medium);
+	}
 }
 
 .panel-title {

@@ -14,11 +14,12 @@ type Drag = {
 	list: EditableList;
 	row: HTMLElement;
 	rowId: string;
-	sourceIndex: number;
 	axis: Axis;
 	pointer: Point;
+	/** Gap index among the visible rows, in the order they show */
 	targetIndex: number | null;
 	previousOpacity: string;
+	scroller: HTMLElement | null;
 	scrollFrame: number | null;
 };
 
@@ -26,12 +27,17 @@ type PaletteDrag = {
 	keys: string[];
 	pointer: Point;
 	target: PaletteTargetData;
+	listKey: string | null;
+	scroller: HTMLElement | null;
 	scrollFrame: number | null;
 };
 
+/** A drop the site hasn't re-rendered yet, shown with transforms */
+type PendingOrder = { rows: string[]; element: HTMLElement; clear: () => void };
+
 type Callbacks = {
 	onMove: (data: MoveRowData) => void;
-	onSelect: (data: RowRef) => void;
+	onSelect: (data: RowRef | null) => void;
 	onRemove: (data: RowRef) => void;
 	onDuplicate: (data: RowRef) => void;
 	onPaletteTarget: (data: PaletteTargetData) => void;
@@ -52,6 +58,9 @@ export class BlockOverlay {
 	private static readonly AUTOSCROLL_EDGE = 64;
 	private static readonly AUTOSCROLL_SPEED = 14;
 	private static readonly SETTLE_TIMEOUT = 10000;
+	private static readonly HOVER_HOLD_MS = 200;
+	/** How far outside its list a dragged block can go and still drop */
+	private static readonly DROP_MARGIN = 48;
 	private static readonly TRANSITION = 'transform 200ms cubic-bezier(0.2, 0, 0, 1)';
 
 	private static started = false;
@@ -76,11 +85,16 @@ export class BlockOverlay {
 	private static drag: Drag | null = null;
 	private static lastPointer: Point | null = null;
 	private static barSize: { width: number; height: number } | null = null;
+	/** What the bar showed when last measured, since its size only changes with it */
+	private static barContent = '';
 	private static scrollFrame: number | null = null;
 	/** The row last hit-tested, which differs from `hovered` over the selected row */
 	private static lastHitRow: HTMLElement | null = null;
 	private static palette: PaletteDrag | null = null;
-	private static pending = new Map<string, () => void>();
+	/** Where the pointer last was inside the bar's block, the tip of the safe triangle up to the bar */
+	private static barApex: Point | null = null;
+	private static guardTimer: ReturnType<typeof setTimeout> | null = null;
+	private static pending = new Map<string, PendingOrder>();
 
 	static start(callbacks: Callbacks) {
 		BlockOverlay.callbacks = callbacks;
@@ -101,9 +115,10 @@ export class BlockOverlay {
 
 		BlockOverlay.endDrag(false);
 		BlockOverlay.endPaletteDrag();
-		BlockOverlay.pending.forEach((clear) => clear());
+		BlockOverlay.pending.forEach((entry) => entry.clear());
 		if (BlockOverlay.scrollFrame !== null) cancelAnimationFrame(BlockOverlay.scrollFrame);
 		BlockOverlay.scrollFrame = null;
+		BlockOverlay.clearGuard();
 		BlockOverlay.select(null);
 		BlockOverlay.setHovered(null);
 		document.removeEventListener('pointermove', BlockOverlay.onPointerMove);
@@ -142,16 +157,28 @@ export class BlockOverlay {
 
 	static setLabels(labels: RowLabelsData) {
 		BlockOverlay.labels = labels ?? {};
+		if (BlockOverlay.els) BlockOverlay.renderBar();
+	}
+
+	/** Drops chrome from blocks in lists the editor can't edit */
+	static refreshCapabilities() {
+		if (!BlockOverlay.els) return;
+
+		const { hovered, selected } = BlockOverlay;
+		if (hovered && !ListStore.getCapabilities(hovered.list)) BlockOverlay.setHovered(null);
+		if (selected && !ListStore.getCapabilities(selected.list)) BlockOverlay.select(null);
 		BlockOverlay.renderBar();
 	}
 
 	/** Hover coming from the editor's outline */
 	static hover(data: RowRef | null) {
-		if (BlockOverlay.drag) return;
+		if (!BlockOverlay.els || BlockOverlay.drag) return;
 		BlockOverlay.setHovered(data ? BlockOverlay.resolve(data) : null);
 	}
 
 	static select(data: RowRef | null, scroll = true) {
+		if (!BlockOverlay.els) return;
+
 		const current = BlockOverlay.selected;
 		if (data && current?.row.isConnected && BlockOverlay.resolve(data)?.row === current.row) return;
 
@@ -175,11 +202,29 @@ export class BlockOverlay {
 		return BlockOverlay.selected?.row ?? null;
 	}
 
-	/** Drops references to rows the site's re-render removed */
+	/**
+	 * Drops references to rows the site's re-render removed. A selected row the site re-mounted stays
+	 * selected; one that's gone is deselected in the editor too. Runs after lists are re-registered.
+	 */
 	static removeDetached() {
+		if (!BlockOverlay.els) return;
+
+		BlockOverlay.pending.forEach((entry) => {
+			if (!entry.element.isConnected) entry.clear();
+		});
+
 		if (BlockOverlay.hovered && !BlockOverlay.hovered.row.isConnected) BlockOverlay.setHovered(null);
 		if (BlockOverlay.lastHitRow && !BlockOverlay.lastHitRow.isConnected) BlockOverlay.lastHitRow = null;
-		if (BlockOverlay.selected && !BlockOverlay.selected.row.isConnected) BlockOverlay.select(null);
+
+		const selected = BlockOverlay.selected;
+
+		if (selected && !selected.row.isConnected) {
+			const data = { key: selected.list.key, row: EditableList.rowId(selected.row) };
+			const remounted = BlockOverlay.resolve(data);
+
+			BlockOverlay.select(remounted ? data : null, false);
+			if (!remounted) BlockOverlay.callbacks?.onSelect(null);
+		}
 	}
 
 	/** Shows a new order right away, e.g. after a drop or a reorder in the editor's outline */
@@ -187,14 +232,17 @@ export class BlockOverlay {
 		const list = ListStore.getItemByKey(key);
 		if (!list) return;
 
-		BlockOverlay.pending.get(key)?.();
+		BlockOverlay.pending.get(key)?.clear();
 
 		const rows = list.getRows();
 		const ids = rows.map(EditableList.rowId);
 		if (ids.join() === newRows.join()) return;
 
+		// The site re-rendered with different rows since the order was made, so there's nothing to animate
+		if (ids.length !== newRows.length || newRows.some((id) => !ids.includes(id))) return;
+
 		const rects = rows.map((row) => row.getBoundingClientRect());
-		const offsets = getOffsets(getAxis(list.element), rects, ids, newRows);
+		const offsets = getOffsets(getAxis(list.element, rects), rects, ids, newRows);
 		const previous = rows.map((row) => ({ transform: row.style.transform, transition: row.style.transition }));
 
 		rows.forEach((row, i) => {
@@ -227,19 +275,48 @@ export class BlockOverlay {
 			childList: true,
 			subtree: true,
 			attributes: true,
-			attributeFilter: ['data-directus-row'],
+			// New draft rows only get their id once the library stamps them
+			attributeFilter: ['data-directus-row', 'data-directus-draft-row'],
 		});
 
 		// If the save fails or the site never re-renders, fall back to the original order
 		const timeout = setTimeout(clear, BlockOverlay.SETTLE_TIMEOUT);
 
-		BlockOverlay.pending.set(key, clear);
+		BlockOverlay.pending.set(key, { rows: newRows, element: list.element, clear });
 	}
 
 	private static resolve({ key, row }: RowRef) {
 		const list = ListStore.getItemByKey(key);
-		const element = list?.getRow(row);
-		return list && element ? { list, row: element } : null;
+		if (!list || !ListStore.getCapabilities(list)) return null;
+
+		const element = list.getRow(row);
+		return element ? { list, row: element } : null;
+	}
+
+	/** Rows in the order they show, which is the dropped order while the site hasn't re-rendered yet */
+	private static orderedRows(list: EditableList) {
+		const rows = list.getRows();
+		const order = BlockOverlay.pending.get(list.key)?.rows;
+		if (!order) return rows;
+
+		const byId = new Map(rows.map((row) => [EditableList.rowId(row), row]));
+		const ordered = order.flatMap((id) => byId.get(id) ?? []);
+		return ordered.length === rows.length ? ordered : rows;
+	}
+
+	/** All row ids in order, plus the rows the site shows (not display: none) with their rects */
+	private static layout(list: EditableList) {
+		const rows = BlockOverlay.orderedRows(list);
+
+		const visible = rows
+			.map((row) => ({ row, rect: row.getBoundingClientRect() }))
+			.filter(({ rect }) => rect.width > 0 || rect.height > 0);
+
+		return {
+			ids: rows.map(EditableList.rowId),
+			visibleIds: visible.map(({ row }) => EditableList.rowId(row)),
+			rects: visible.map(({ rect }) => rect),
+		};
 	}
 
 	private static track(hit: { list: EditableList; row: HTMLElement }, frame: HTMLElement): Tracked {
@@ -263,17 +340,57 @@ export class BlockOverlay {
 	}
 
 	private static onPointerMove = (event: PointerEvent) => {
-		BlockOverlay.lastPointer = { x: event.clientX, y: event.clientY };
+		const point = { x: event.clientX, y: event.clientY };
+		BlockOverlay.lastPointer = point;
 		if (BlockOverlay.drag || !(event.target instanceof Element)) return;
 		if (BlockOverlay.els!.bar.contains(event.target)) return;
 
 		const hit = ListStore.rowElementFromTarget(event.target);
-		if ((hit?.row ?? null) === BlockOverlay.lastHitRow) return;
+		const row = hit?.row ?? null;
+		if (row && row === BlockOverlay.barTarget()?.row) BlockOverlay.barApex = point;
+		if (row === BlockOverlay.lastHitRow) return;
+
+		if (BlockOverlay.isHeadingToBar(point)) {
+			BlockOverlay.holdHover();
+			return;
+		}
 
 		BlockOverlay.setHovered(hit);
 	};
 
+	/**
+	 * The bar sits over the block above, so a diagonal move from a block up to its bar crosses that
+	 * neighbor. While the pointer is inside the triangle between where it left the block and the bar's
+	 * top edge, the hover stays put (the menu-aim pattern).
+	 */
+	private static isHeadingToBar(point: Point) {
+		const apex = BlockOverlay.barApex;
+		const { bar } = BlockOverlay.els!;
+		if (!apex || bar.style.display === 'none' || bar.style.visibility === 'hidden') return false;
+
+		const { left, right, top } = bar.getBoundingClientRect();
+		return isInTriangle(point, apex, { x: left, y: top }, { x: right, y: top });
+	}
+
+	/** Drops the hold once the pointer rests outside the bar, so a pause on the neighbor still hovers it */
+	private static holdHover() {
+		if (BlockOverlay.guardTimer !== null) clearTimeout(BlockOverlay.guardTimer);
+
+		BlockOverlay.guardTimer = setTimeout(() => {
+			BlockOverlay.guardTimer = null;
+			BlockOverlay.barApex = null;
+			BlockOverlay.rehitTest();
+		}, BlockOverlay.HOVER_HOLD_MS);
+	}
+
+	private static clearGuard() {
+		if (BlockOverlay.guardTimer !== null) clearTimeout(BlockOverlay.guardTimer);
+		BlockOverlay.guardTimer = null;
+		BlockOverlay.barApex = null;
+	}
+
 	private static setHovered(hit: { list: EditableList; row: HTMLElement } | null) {
+		BlockOverlay.clearGuard();
 		BlockOverlay.untrack(BlockOverlay.hovered);
 		BlockOverlay.hovered = null;
 		BlockOverlay.lastHitRow = hit?.row ?? null;
@@ -296,7 +413,7 @@ export class BlockOverlay {
 	}
 
 	private static renderBar() {
-		const { bar, label } = BlockOverlay.els!;
+		const { bar, label, duplicate, remove } = BlockOverlay.els!;
 		const target = BlockOverlay.barTarget();
 
 		if (!target || BlockOverlay.drag || BlockOverlay.palette) {
@@ -305,14 +422,22 @@ export class BlockOverlay {
 		}
 
 		const text = BlockOverlay.labels[target.list.key]?.[EditableList.rowId(target.row)] ?? '';
-		const resized = bar.style.display === 'none' || label.textContent !== text;
+		const capabilities = ListStore.getCapabilities(target.list);
+		const content = JSON.stringify([text, capabilities]);
+		const resized = bar.style.display === 'none' || BlockOverlay.barContent !== content;
 
 		label.textContent = text;
 		bar.classList.toggle(`${BlockOverlay.PREFIX}-bar-selected`, target === BlockOverlay.selected);
+		bar.classList.toggle(`${BlockOverlay.PREFIX}-bar-static`, !capabilities?.move);
+		duplicate.style.display = capabilities?.duplicate ? '' : 'none';
+		remove.style.display = capabilities?.remove ? '' : 'none';
 		bar.style.display = '';
 
-		// The bar's size only changes with its label, so it's measured here rather than on every frame
-		if (resized || !BlockOverlay.barSize) BlockOverlay.barSize = { width: bar.offsetWidth, height: bar.offsetHeight };
+		// The bar's size only changes with what it shows, so it's measured here rather than on every frame
+		if (resized || !BlockOverlay.barSize) {
+			BlockOverlay.barContent = content;
+			BlockOverlay.barSize = { width: bar.offsetWidth, height: bar.offsetHeight };
+		}
 
 		BlockOverlay.positionBar();
 	}
@@ -331,11 +456,9 @@ export class BlockOverlay {
 		const { width, height } = BlockOverlay.barSize;
 
 		const top =
-			rect.top - height >= 4
-				? rect.top - height
-				: Math.min(Math.max(4, rect.top + 4), rect.bottom - height - 4);
+			rect.top - height >= 4 ? rect.top - height : Math.min(Math.max(4, rect.top + 4), rect.bottom - height - 4);
 
-		const left = Math.max(4, rect.right - width);
+		const left = Math.max(4, Math.min(rect.right - width, window.innerWidth - width - 4));
 		const offscreen = rect.bottom < height + 8 || rect.top > window.innerHeight;
 
 		bar.style.visibility = offscreen ? 'hidden' : '';
@@ -356,6 +479,7 @@ export class BlockOverlay {
 		const { list, row } = target;
 		const start = { x: event.clientX, y: event.clientY };
 		const grip = BlockOverlay.els!.grip;
+		const canMove = !!ListStore.getCapabilities(list)?.move;
 		let cancelled = false;
 
 		grip.setPointerCapture(event.pointerId);
@@ -374,7 +498,7 @@ export class BlockOverlay {
 			const pointer = { x: moveEvent.clientX, y: moveEvent.clientY };
 
 			if (!BlockOverlay.drag) {
-				if (Math.hypot(pointer.x - start.x, pointer.y - start.y) < BlockOverlay.DRAG_THRESHOLD) return;
+				if (!canMove || Math.hypot(pointer.x - start.x, pointer.y - start.y) < BlockOverlay.DRAG_THRESHOLD) return;
 				BlockOverlay.beginDrag(list, row, pointer);
 			}
 
@@ -438,11 +562,11 @@ export class BlockOverlay {
 			list,
 			row,
 			rowId,
-			sourceIndex: list.getRows().indexOf(row),
-			axis: getAxis(list.element),
+			axis: getAxis(list.element, BlockOverlay.layout(list).rects),
 			pointer,
 			targetIndex: null,
 			previousOpacity: row.style.opacity,
+			scroller: scrollParent(list.element),
 			scrollFrame: null,
 		};
 
@@ -469,14 +593,18 @@ export class BlockOverlay {
 
 		// All reads before any writes, so each move costs one layout
 		const listRect = drag.list.element.getBoundingClientRect();
-		const rects = drag.list.getRows().map((row) => row.getBoundingClientRect());
-		const gap = nearestGap(drag.axis, getGaps(drag.axis, rects), drag.pointer);
+		const { visibleIds, rects } = BlockOverlay.layout(drag.list);
+		const sourceIndex = visibleIds.indexOf(drag.rowId);
+
+		// Dragged well away from its list, a release cancels instead of dropping at the nearest spot
+		const outside = distanceOutside(listRect, drag.pointer) > BlockOverlay.DROP_MARGIN;
+		const gap = outside || sourceIndex === -1 ? null : nearestGap(drag.axis, getGaps(drag.axis, rects), drag.pointer);
 
 		ghost.style.transform = `translate(${drag.pointer.x + 12}px, ${drag.pointer.y + 12}px)`;
 		BlockOverlay.place(zone, listRect);
 
 		// Dropping right before or after itself changes nothing, so don't show a line there
-		if (!gap || gap.index === drag.sourceIndex || gap.index === drag.sourceIndex + 1) {
+		if (!gap || gap.index === sourceIndex || gap.index === sourceIndex + 1) {
 			drag.targetIndex = null;
 			line.style.display = 'none';
 			return;
@@ -509,13 +637,23 @@ export class BlockOverlay {
 	 * through onPaletteTarget.
 	 */
 	static paletteDrag(data: PaletteDragData) {
+		if (!BlockOverlay.els) return;
+
 		if (!data) {
 			BlockOverlay.endPaletteDrag();
 			return;
 		}
 
 		if (!BlockOverlay.palette) {
-			BlockOverlay.palette = { keys: data.keys, pointer: data, target: null, scrollFrame: null };
+			BlockOverlay.palette = {
+				keys: data.keys,
+				pointer: data,
+				target: null,
+				listKey: null,
+				scroller: null,
+				scrollFrame: null,
+			};
+
 			document.documentElement.classList.add(BlockOverlay.DRAGGING_CLASS_NAME);
 			BlockOverlay.setHovered(null);
 			BlockOverlay.autoScroll();
@@ -531,7 +669,16 @@ export class BlockOverlay {
 		if (!palette) return;
 
 		const { zone, line } = BlockOverlay.els!;
-		const list = BlockOverlay.paletteList(palette);
+		const { x, y } = palette.pointer;
+
+		// Back over the editor's panels, outside the frame, a release adds nothing
+		const inFrame = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight;
+		const list = inFrame ? BlockOverlay.paletteList(palette) : null;
+
+		if (list?.key !== palette.listKey) {
+			palette.listKey = list?.key ?? null;
+			palette.scroller = list ? scrollParent(list.element) : null;
+		}
 
 		if (!list) {
 			zone.style.display = 'none';
@@ -544,8 +691,8 @@ export class BlockOverlay {
 		zone.style.display = '';
 		BlockOverlay.place(zone, listRect);
 
-		const axis = getAxis(list.element);
-		const rects = list.getRows().map((row) => row.getBoundingClientRect());
+		const { ids, visibleIds, rects } = BlockOverlay.layout(list);
+		const axis = getAxis(list.element, rects);
 
 		const gap: Gap | null = rects.length
 			? nearestGap(axis, getGaps(axis, rects), palette.pointer)
@@ -558,19 +705,20 @@ export class BlockOverlay {
 		}
 
 		BlockOverlay.drawLine(rects.length ? axis : 'y', gap);
-		BlockOverlay.setPaletteTarget({ key: list.key, index: gap.index });
+		BlockOverlay.setPaletteTarget({ key: list.key, index: toFullIndex(ids, visibleIds, gap.index) });
 	}
 
 	/** The innermost accepting list under the pointer, or the closest one */
 	private static paletteList({ keys, pointer }: PaletteDrag) {
 		const lists = ListStore.getItems().filter((list) => keys.includes(list.key) && list.element.isConnected);
 
-		const scored = lists.map((list) => {
-			const rect = list.element.getBoundingClientRect();
-			const dx = Math.max(rect.left - pointer.x, 0, pointer.x - rect.right);
-			const dy = Math.max(rect.top - pointer.y, 0, pointer.y - rect.bottom);
-			return { list, distance: Math.hypot(dx, dy), area: rect.width * rect.height };
-		});
+		// Lists the site hides (e.g. a mobile-only copy) have no size and can't take a drop
+		const scored = lists
+			.map((list) => {
+				const rect = list.element.getBoundingClientRect();
+				return { list, distance: distanceOutside(rect, pointer), area: rect.width * rect.height };
+			})
+			.filter(({ area }) => area > 0);
 
 		scored.sort((a, b) => a.distance - b.distance || a.area - b.area);
 		return scored[0]?.list ?? null;
@@ -588,6 +736,7 @@ export class BlockOverlay {
 		const palette = BlockOverlay.palette;
 		if (!palette) return;
 
+		BlockOverlay.setPaletteTarget(null);
 		BlockOverlay.palette = null;
 
 		const { line, zone } = BlockOverlay.els!;
@@ -602,16 +751,21 @@ export class BlockOverlay {
 		const drag = BlockOverlay.drag ?? BlockOverlay.palette;
 		if (!drag) return;
 
-		const { y } = drag.pointer;
+		const { x, y } = drag.pointer;
 		const edge = BlockOverlay.AUTOSCROLL_EDGE;
+		const scrollerRect = drag.scroller?.getBoundingClientRect();
+		const top = Math.max(0, scrollerRect?.top ?? 0);
+		const bottom = Math.min(window.innerHeight, scrollerRect?.bottom ?? window.innerHeight);
+		// A palette drag over the editor's panels, outside the frame, shouldn't scroll the page
+		const outsideFrame = !!BlockOverlay.palette && (x < 0 || x > window.innerWidth || y < 0 || y > window.innerHeight);
 		let delta = 0;
 
-		if (y < edge) delta = -BlockOverlay.AUTOSCROLL_SPEED * (1 - y / edge);
-		else if (y > window.innerHeight - edge)
-			delta = BlockOverlay.AUTOSCROLL_SPEED * (1 - (window.innerHeight - y) / edge);
+		if (outsideFrame) delta = 0;
+		else if (y < top + edge) delta = -BlockOverlay.AUTOSCROLL_SPEED * Math.min(1, 1 - (y - top) / edge);
+		else if (y > bottom - edge) delta = BlockOverlay.AUTOSCROLL_SPEED * Math.min(1, 1 - (bottom - y) / edge);
 
 		if (delta !== 0) {
-			window.scrollBy(0, delta);
+			(drag.scroller ?? window).scrollBy(0, delta);
 			if (BlockOverlay.drag) BlockOverlay.updateDrag();
 			else BlockOverlay.updatePaletteDrag();
 		}
@@ -623,6 +777,7 @@ export class BlockOverlay {
 		const drag = BlockOverlay.drag;
 		if (!drag) return;
 
+		if (commit) BlockOverlay.updateDrag();
 		BlockOverlay.drag = null;
 
 		const { line, ghost, zone } = BlockOverlay.els!;
@@ -636,14 +791,20 @@ export class BlockOverlay {
 
 		const data = { key: drag.list.key, row: drag.rowId };
 
+		// Built from the rows as they are now, by id, since the site may have re-rendered mid-drag
 		if (commit && drag.targetIndex !== null) {
-			const rows = drag.list.getRows().map(EditableList.rowId);
-			rows.splice(drag.sourceIndex, 1);
-			rows.splice(drag.targetIndex > drag.sourceIndex ? drag.targetIndex - 1 : drag.targetIndex, 0, drag.rowId);
+			const { ids, visibleIds } = BlockOverlay.layout(drag.list);
+			const source = ids.indexOf(drag.rowId);
+			const target = toFullIndex(ids, visibleIds, drag.targetIndex);
 
-			const move = { key: drag.list.key, rows };
-			BlockOverlay.applyOrder(move);
-			BlockOverlay.callbacks?.onMove(move);
+			if (source !== -1) {
+				const rows = ids.filter((id) => id !== drag.rowId);
+				rows.splice(target > source ? target - 1 : target, 0, drag.rowId);
+
+				const move = { key: drag.list.key, rows };
+				BlockOverlay.applyOrder(move);
+				BlockOverlay.callbacks?.onMove(move);
+			}
 		}
 
 		// Like Puck, the dragged block ends up selected
@@ -801,7 +962,18 @@ export class BlockOverlay {
 				outline: 2px solid #fff;
 				outline-offset: -2px;
 			}
+			.${p}-label {
+				max-width: 200px;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
 			.${p}-label:empty {
+				display: none;
+			}
+			.${p}-bar-static .${p}-grip {
+				cursor: default;
+			}
+			.${p}-bar-static .${p}-grip svg {
 				display: none;
 			}
 			.${p}-ghost {
@@ -833,4 +1005,36 @@ export class BlockOverlay {
 
 		document.head.appendChild(style);
 	}
+}
+
+function isInTriangle(p: Point, a: Point, b: Point, c: Point) {
+	const side = (from: Point, to: Point) => (to.x - from.x) * (p.y - from.y) - (to.y - from.y) * (p.x - from.x);
+	const ab = side(a, b);
+	const bc = side(b, c);
+	const ca = side(c, a);
+
+	return (ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0);
+}
+
+/** How far a point is outside a rect, 0 when inside */
+function distanceOutside(rect: DOMRect, point: Point) {
+	const dx = Math.max(rect.left - point.x, 0, point.x - rect.right);
+	const dy = Math.max(rect.top - point.y, 0, point.y - rect.bottom);
+	return Math.hypot(dx, dy);
+}
+
+/** Turns a gap among the visible rows into an index in the full list, hidden rows included */
+function toFullIndex(ids: string[], visibleIds: string[], index: number) {
+	if (!visibleIds.length) return ids.length;
+	if (index < visibleIds.length) return ids.indexOf(visibleIds[index]!);
+	return ids.indexOf(visibleIds[visibleIds.length - 1]!) + 1;
+}
+
+function scrollParent(element: HTMLElement) {
+	for (let parent = element.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
+		const { overflowY } = getComputedStyle(parent);
+		if (/auto|scroll|overlay/.test(overflowY) && parent.scrollHeight > parent.clientHeight) return parent;
+	}
+
+	return null;
 }

@@ -2,7 +2,7 @@
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed } from 'vue';
 import Draggable from 'vuedraggable';
-import type { ListSchema, RowInfo } from '../composables/use-block-lists';
+import type { RowInfo } from '../composables/use-block-lists';
 import BlockOutlineList from './block-outline-list.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VListItemContent from '@/components/v-list-item-content.vue';
@@ -13,13 +13,14 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionsStore } from '@/stores/collections';
 import { hideDragImage } from '@/utils/hide-drag-image';
 
-const { list, childLists, rowInfo, selected, disabled, getSchema, getListLabel } = defineProps<{
+const { list, childLists, rowInfo, selected, disabled, getCreatableCollections, getListLabel, getRows } = defineProps<{
 	list: ListData;
 	childLists: Map<string, ListData[]>;
 	rowInfo: Record<string, RowInfo>;
 	selected: SelectRowData;
 	disabled: boolean;
-	getSchema: (list: ListData) => ListSchema | null;
+	getCreatableCollections: (list: ListData) => string[];
+	getRows: (list: ListData) => string[];
 	getListLabel: (list: ListData) => string;
 }>();
 
@@ -27,16 +28,17 @@ const emit = defineEmits<{
 	select: [list: ListData, row: string];
 	reorder: [list: ListData, rows: string[]];
 	remove: [list: ListData, row: string];
+	duplicate: [list: ListData, row: string];
 	add: [list: ListData, collection: string];
 	hover: [list: ListData | null, row: string | null];
 }>();
 
 const collectionsStore = useCollectionsStore();
 
-const schema = computed(() => getSchema(list)!);
-
 const allowedCollections = computed(() =>
-	schema.value.allowedCollections.map((collection) => collectionsStore.getCollection(collection)).filter((c) => !!c),
+	getCreatableCollections(list)
+		.map((collection) => collectionsStore.getCollection(collection))
+		.filter((c) => !!c),
 );
 
 function getRow(row: string) {
@@ -84,7 +86,7 @@ function isSelected(row: string) {
 		</div>
 
 		<Draggable
-			:model-value="list.rows"
+			:model-value="getRows(list)"
 			:item-key="(row: string) => row"
 			:set-data="hideDragImage"
 			:disabled
@@ -105,15 +107,26 @@ function isSelected(row: string) {
 						<VIcon class="drag-handle" name="drag_indicator" small @click.stop />
 						<VIcon :name="getRowIcon(row)" small />
 						<span class="row-label">{{ getRow(row)?.label ?? `#${row}` }}</span>
-						<button
-							v-tooltip="$t('delete_label')"
-							class="row-action"
-							:disabled
-							type="button"
-							@click.stop="emit('remove', list, row)"
-						>
-							<VIcon name="delete" small />
-						</button>
+						<span class="row-actions">
+							<button
+								v-tooltip="$t('duplicate')"
+								class="row-action"
+								:disabled
+								type="button"
+								@click.stop="emit('duplicate', list, row)"
+							>
+								<VIcon name="content_copy" small />
+							</button>
+							<button
+								v-tooltip="$t('delete_label')"
+								class="row-action"
+								:disabled
+								type="button"
+								@click.stop="emit('remove', list, row)"
+							>
+								<VIcon name="delete" small />
+							</button>
+						</span>
 					</div>
 
 					<div v-if="childLists.has(`${list.key}:${row}`)" class="children">
@@ -125,11 +138,13 @@ function isSelected(row: string) {
 							:row-info
 							:selected
 							:disabled
-							:get-schema
+							:get-creatable-collections
+							:get-rows
 							:get-list-label
 							@select="(...args) => emit('select', ...args)"
 							@reorder="(...args) => emit('reorder', ...args)"
 							@remove="(...args) => emit('remove', ...args)"
+							@duplicate="(...args) => emit('duplicate', ...args)"
 							@add="(...args) => emit('add', ...args)"
 							@hover="(...args) => emit('hover', ...args)"
 						/>
@@ -189,13 +204,14 @@ function isSelected(row: string) {
 		color: var(--theme--primary);
 	}
 
-	.row-action {
+	.row-actions {
+		display: flex;
 		margin-inline-start: auto;
 		opacity: 0;
 	}
 
-	&:hover .row-action,
-	&.selected .row-action {
+	&:hover .row-actions,
+	&.selected .row-actions {
 		opacity: 1;
 	}
 }

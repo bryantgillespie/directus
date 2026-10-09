@@ -122,16 +122,20 @@ const containerEl = ref<HTMLElement>();
 const containerSize = useElementSize(containerEl);
 const AUTO_ZOOM_PADDING = 48;
 
-const { autoZoom, zoomModel, zoomItems, zoomLabel, selectDevice } = useDevicePresets();
+const { zoomModel, zoomItems, zoomLabel, selectDevice } = useDevicePresets();
+
+/** Device presets lay the site out centered and filling the canvas height, at whatever zoom is picked */
+const fitToCanvas = computed(() => devicePresets && !!width.value);
 
 const iframeViewStyle = computed(() => {
 	const style: CSSProperties = {};
 
-	// The scaled site is positioned by frameBoxStyle instead
-	if (autoZoom.value) {
+	// The scaled site is positioned by frameBoxStyle instead, scrolling sideways when zoomed past the width
+	if (fitToCanvas.value) {
 		style.display = 'block';
 		style.position = 'relative';
-		style.overflow = 'hidden';
+		style.overflowX = zoom.value > 1 ? 'auto' : 'hidden';
+		style.overflowY = 'hidden';
 		return style;
 	}
 
@@ -166,15 +170,15 @@ const frameBoxStyle = computed<CSSProperties>(() => {
 	const style: CSSProperties = {
 		inlineSize: width.value ? `${width.value}px` : '100%',
 		blockSize: height.value ? `${height.value}px` : '100%',
-		resize: fullscreen.value || autoZoom.value ? 'none' : 'both',
+		resize: fullscreen.value || fitToCanvas.value ? 'none' : 'both',
 		transform: `scale(${zoom.value})`,
 		transformOrigin: zoom.value >= 1 ? 'top left' : 'center center',
 	};
 
-	if (autoZoom.value && width.value) {
+	if (fitToCanvas.value) {
 		style.position = 'absolute';
 		style.insetBlockStart = `${AUTO_ZOOM_PADDING / 2}px`;
-		style.insetInlineStart = `${Math.max(0, (containerSize.width.value - width.value * zoom.value) / 2)}px`;
+		style.insetInlineStart = `${Math.max(AUTO_ZOOM_PADDING / 2, (containerSize.width.value - width.value! * zoom.value) / 2)}px`;
 		style.transformOrigin = 'top left';
 	}
 
@@ -193,15 +197,18 @@ function useDevicePresets() {
 		autoZoom.value = true;
 	}
 
-	// Scale the chosen device width down to fit, and stretch its height to fill the space
-	watch([autoZoom, width, () => containerSize.width.value, () => containerSize.height.value], () => {
-		if (!autoZoom.value || !width.value) return;
+	/**
+	 * Auto scales the chosen device width down to fit. At any zoom the height stretches to fill the space,
+	 * so zooming out shows more of the page rather than a smaller box.
+	 */
+	watch([autoZoom, zoom, width, () => containerSize.width.value, () => containerSize.height.value], () => {
+		if (!fitToCanvas.value) return;
 
 		const availableWidth = containerSize.width.value - AUTO_ZOOM_PADDING;
 		const availableHeight = containerSize.height.value - AUTO_ZOOM_PADDING;
 		if (availableWidth <= 0 || availableHeight <= 0) return;
 
-		zoom.value = Math.min(1, availableWidth / width.value);
+		if (autoZoom.value) zoom.value = Math.min(1, availableWidth / width.value!);
 		height.value = Math.floor(availableHeight / zoom.value);
 	});
 
@@ -220,7 +227,7 @@ function useDevicePresets() {
 		return autoZoom.value ? `${percentage} (${t('live_preview.auto')})` : percentage;
 	});
 
-	return { autoZoom, zoomModel, zoomItems, zoomLabel, selectDevice };
+	return { zoomModel, zoomItems, zoomLabel, selectDevice };
 
 	function selectDevice(deviceWidth: number | undefined) {
 		if (deviceWidth === undefined) {

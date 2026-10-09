@@ -1,6 +1,7 @@
 import { BlockOverlay } from './lib/block-overlay.ts';
 import { DirectusFrame } from './lib/directus-frame.ts';
 import { DomObserver } from './lib/dom-observer.ts';
+import { DraftRows } from './lib/draft-rows.ts';
 import { EditableElement } from './lib/editable-element.ts';
 import { EditableList } from './lib/editable-list.ts';
 import { EditableStore } from './lib/editable-store.ts';
@@ -50,33 +51,47 @@ export async function apply({
 		};
 	}
 
-	// Page-wide calls also own the block lists and keep everything in sync with re-renders
-	registerLists(options);
-	sendLists();
+	// Page-wide calls also own the block lists and keep everything in sync with re-renders. Editors from
+	// before block editing don't confirm it, and keep the classic overlays.
+	const blocks = directusFrame.isBlocksEnabled();
 
-	BlockOverlay.start({
-		onMove: (data) => directusFrame.send('moveRow', data),
-		onSelect: (data) => directusFrame.send('selectRow', data),
-		onRemove: (data) => directusFrame.send('removeRow', data),
-		onDuplicate: (data) => directusFrame.send('duplicateRow', data),
-		onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
-	});
+	// Stamping a new draft block's id can turn its fields and nested lists into ones to register
+	const resync = () => {
+		syncLists(options);
+		registerElements(EditableElement.query(undefined), options, false);
+		BlockOverlay.removeDetached();
+		sendLists();
+	};
 
-	InlineEditor.start((data) => directusFrame.send('inlineEdit', data));
+	if (blocks) {
+		DraftRows.setListener(resync);
+		syncLists(options);
+		registerElements(EditableElement.query(undefined), options, false);
+		sendLists();
 
-	ListStore.onRowClick((data) => {
-		BlockOverlay.select(data, false);
-		directusFrame.send('selectRow', data);
-	});
+		BlockOverlay.start({
+			onMove: (data) => directusFrame.send('moveRow', data),
+			onSelect: (data) => directusFrame.send('selectRow', data),
+			onRemove: (data) => directusFrame.send('removeRow', data),
+			onDuplicate: (data) => directusFrame.send('duplicateRow', data),
+			onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
+		});
+
+		InlineEditor.start((data) => directusFrame.send('inlineEdit', data));
+
+		ListStore.onRowClick((data) => {
+			BlockOverlay.select(data, false);
+			directusFrame.send('selectRow', data);
+		});
+	}
 
 	DomObserver.start(() => {
 		InlineEditor.removeDetached();
 		EditableStore.removeDetached();
 		ListStore.removeDetached();
-		BlockOverlay.removeDetached();
-		registerElements(EditableElement.query(undefined), options, false);
-		registerLists(options);
-		sendLists();
+
+		if (blocks) resync();
+		else registerElements(EditableElement.query(undefined), options, false);
 	});
 
 	return pageWideHandle;
@@ -134,6 +149,13 @@ function registerLists({ onSaved }: EditableElementOptions) {
 	});
 }
 
+/** Registers lists, then stamps new draft rows; a stamped block's own nested lists register on the next pass */
+function syncLists(options: EditableElementOptions) {
+	registerLists(options);
+
+	for (let pass = 0; pass < 3 && DraftRows.stamp(); pass++) registerLists(options);
+}
+
 function sendLists() {
 	const lists = ListStore.takeChangedSnapshot();
 	if (lists) new DirectusFrame().send('lists', lists);
@@ -144,6 +166,8 @@ export function remove(): void {
 	PageManager.stop();
 	InlineEditor.stop();
 	BlockOverlay.stop();
+	DraftRows.setListener(null);
+	DraftRows.clear();
 	EditableStore.removeItems();
 	ListStore.removeItems();
 }

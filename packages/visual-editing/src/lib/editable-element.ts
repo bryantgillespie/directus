@@ -1,6 +1,8 @@
 import observeRect from '@reach/observe-rect';
 import { DirectusFrame } from './directus-frame.ts';
+import { EditableList, isBlank } from './editable-list.ts';
 import { EditableStore } from './editable-store.ts';
+import { ListStore } from './list-store.ts';
 import { OverlayElement } from './overlay-element.ts';
 import type { EditableElementOptions, EditConfig, EditConfigStrict } from './types/index.ts';
 
@@ -38,6 +40,10 @@ export class EditableElement {
 		this.element = element;
 		this.key = crypto.randomUUID();
 		this.editConfig = EditableElement.editAttrToObject(this.element.dataset[EditableElement.DATASET]!);
+
+		if (isBlank(String(this.editConfig.item ?? ''))) {
+			this.editConfig.item = element.dataset[EditableList.DRAFT_ITEM_DATASET] ?? this.editConfig.item;
+		}
 	}
 
 	activate() {
@@ -46,7 +52,7 @@ export class EditableElement {
 
 		// Fields in blocks are edited through the block chrome, so they skip the overlay, its hover
 		// listeners, and its per-frame position tracking entirely
-		this.inRow = !!this.element.closest('[data-directus-row]');
+		this.inRow = new DirectusFrame().isBlocksEnabled() && !!ListStore.rowElementFromTarget(this.element);
 		if (this.inRow) return;
 
 		this.boundMouseenter = this.onMouseenter.bind(this);
@@ -168,6 +174,13 @@ export class EditableElement {
 		if (!this.boundMouseenter) return;
 		this.element.removeEventListener('mouseenter', this.boundMouseenter);
 		this.element.removeEventListener('mouseleave', this.boundMouseleave!);
+	}
+
+	/** Gives a field the classic overlay once its block turns out to have no block chrome */
+	refreshInRow() {
+		if (!this.activated || !this.inRow || ListStore.rowElementFromTarget(this.element)) return;
+		this.activated = false;
+		this.activate();
 	}
 
 	/** Whether the editor allowed editing this element */

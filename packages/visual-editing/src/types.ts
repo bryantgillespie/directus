@@ -19,4 +19,7 @@ export type {
 	MoveRowData,
 	RowRef,
 	RowLabelsData,
+	ListCapabilities,
+	ListCapabilitiesData,
+	DraftRowsData,
 } from './lib/types/directus.ts';

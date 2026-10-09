@@ -12,8 +12,14 @@ vi.mock('@reach/observe-rect', () => ({
 }));
 
 vi.mock('./directus-frame.ts', () => ({
-	DirectusFrame: vi.fn(function (this: { isAiEnabled: () => boolean; getMessages: () => null; send: () => void }) {
+	DirectusFrame: vi.fn(function (this: {
+		isAiEnabled: () => boolean;
+		isBlocksEnabled: () => boolean;
+		getMessages: () => null;
+		send: () => void;
+	}) {
 		this.isAiEnabled = () => false;
+		this.isBlocksEnabled = () => true;
 		this.getMessages = () => null;
 		this.send = vi.fn();
 	}),

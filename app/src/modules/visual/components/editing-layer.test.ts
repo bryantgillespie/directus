@@ -68,6 +68,7 @@ function sendCheckFieldAccess(elements: CheckFieldAccessData[]) {
 	window.dispatchEvent(
 		new MessageEvent('message', {
 			origin: FRAME_SRC,
+			source: window,
 			data: { action: 'checkFieldAccess', data: elements },
 		}),
 	);
@@ -86,11 +87,10 @@ function createElements(...overrides: Partial<CheckFieldAccessData>[]): CheckFie
 }
 
 beforeEach(() => {
-	postMessageSpy = vi.fn();
+	// The editor only accepts messages from the frame's own window, so the test window stands in for it
+	postMessageSpy = vi.spyOn(window, 'postMessage').mockImplementation(() => {}) as unknown as ReturnType<typeof vi.fn>;
 
-	mockFrameEl = {
-		contentWindow: { postMessage: postMessageSpy },
-	} as unknown as HTMLIFrameElement;
+	mockFrameEl = { contentWindow: window } as unknown as HTMLIFrameElement;
 
 	mockCollectionInfo.value = null;
 
@@ -134,6 +134,7 @@ function sendEdit(editConfig: Partial<{ collection: string; item: string; fields
 	window.dispatchEvent(
 		new MessageEvent('message', {
 			origin: FRAME_SRC,
+			source: window,
 			data: {
 				action: 'edit',
 				data: {

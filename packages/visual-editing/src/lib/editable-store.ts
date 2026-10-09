@@ -115,7 +115,11 @@ export class EditableStore {
 	static markInSelection(row: HTMLElement | null) {
 		const next = new Map<EditableElement, string>();
 
-		row?.querySelectorAll('[data-directus]').forEach((element) => {
+		const candidates = row ? [row, ...Array.from(row.querySelectorAll('[data-directus]'))] : [];
+
+		candidates.forEach((element) => {
+			if (!element.matches('[data-directus]')) return;
+
 			const item = EditableStore.byElement.get(element);
 
 			// Fields in nested rows (cards in a pricing block) belong to those rows, not this one
@@ -129,7 +133,8 @@ export class EditableStore {
 		});
 
 		next.forEach((value, item) => {
-			if (item.element.getAttribute(FIELD_READY_ATTRIBUTE) !== value) item.element.setAttribute(FIELD_READY_ATTRIBUTE, value);
+			if (item.element.getAttribute(FIELD_READY_ATTRIBUTE) !== value)
+				item.element.setAttribute(FIELD_READY_ATTRIBUTE, value);
 		});
 
 		EditableStore.marked = new Set(next.keys());
@@ -141,6 +146,10 @@ export class EditableStore {
 			const item = EditableStore.getItemByKey(key);
 			if (item) item.inline = true;
 		});
+	}
+
+	static refreshInRow() {
+		EditableStore.items.forEach((item) => item.refreshInRow());
 	}
 
 	static removeDetached() {

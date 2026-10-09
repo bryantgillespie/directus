@@ -36,6 +36,8 @@ export type HighlightElementData = {
 
 export type ConfirmData = {
 	aiEnabled: boolean;
+	/** The editor supports block editing. Older editors leave it out and get the classic overlays only */
+	blocks?: boolean;
 	theme?: VisualEditingTheme;
 	messages?: VisualEditingMessages;
 };
@@ -102,6 +104,21 @@ export type MoveRowData = { key: string; rows: string[] };
 /** Row labels per list key, for the drag handle on the site */
 export type RowLabelsData = Record<string, Record<string, string>>;
 
+export type ListCapabilities = { move: boolean; duplicate: boolean; remove: boolean };
+
+/** What the editor can do with each list, by list key. Lists left out get no block chrome */
+export type ListCapabilitiesData = Record<string, ListCapabilities>;
+
+/**
+ * Rows a draft created, which the site renders with an empty row marker since draft reads leave them
+ * without an id. By list key: the list's full row order (including rows the site doesn't render) and,
+ * for each created row id in it, the item behind the row.
+ */
+export type DraftRowsData = Record<
+	string,
+	{ order: string[]; created: Record<string, { collection: string; item: string }> }
+>;
+
 export type ReceiveAction =
 	| 'connect'
 	| 'checkFieldAccess'
@@ -128,4 +145,6 @@ export type SendAction =
 	| 'rowOrder'
 	| 'hoverRow'
 	| 'inlineElements'
-	| 'paletteDrag';
+	| 'paletteDrag'
+	| 'listCapabilities'
+	| 'draftRows';

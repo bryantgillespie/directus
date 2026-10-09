@@ -1,17 +1,17 @@
 <script setup lang="ts">
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed } from 'vue';
-import type { ListSchema, RowInfo } from '../composables/use-block-lists';
+import type { RowInfo } from '../composables/use-block-lists';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VNotice from '@/components/v-notice.vue';
 import { useCollectionsStore } from '@/stores/collections';
 
-const { lists, selected, rowInfo, saving, getSchema, getListLabel } = defineProps<{
+const { lists, selected, rowInfo, saving, getCreatableCollections, getListLabel } = defineProps<{
 	lists: ListData[];
 	selected: SelectRowData;
 	rowInfo: Record<string, RowInfo>;
 	saving: boolean;
-	getSchema: (list: ListData) => ListSchema | null;
+	getCreatableCollections: (list: ListData) => string[];
 	getListLabel: (list: ListData) => string;
 }>();
 
@@ -75,8 +75,8 @@ const groups = computed(() =>
 			list,
 			label: parentLabel ? `${getListLabel(list)} · ${parentLabel}` : getListLabel(list),
 			afterLabel,
-			collections: getSchema(list)!
-				.allowedCollections.map((collection) => collectionsStore.getCollection(collection))
+			collections: getCreatableCollections(list)
+				.map((collection) => collectionsStore.getCollection(collection))
 				.filter((collection) => !!collection),
 		};
 	}),

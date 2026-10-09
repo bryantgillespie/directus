@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getGaps, getOffsets, nearestGap } from './row-layout.ts';
+import { getAxis, getGaps, getOffsets, nearestGap } from './row-layout.ts';
 
 function rect(left: number, top: number, width: number, height: number) {
 	return new DOMRect(left, top, width, height);
@@ -51,6 +51,15 @@ describe('getOffsets', () => {
 		]);
 	});
 
+	it('returns no movement when the ids changed since the order was made', () => {
+		const rects = [rect(0, 0, 100, 50), rect(0, 60, 100, 50)];
+
+		expect(getOffsets('y', rects, ['a', 'b'], ['b', 'c'])).toEqual([
+			{ x: 0, y: 0 },
+			{ x: 0, y: 0 },
+		]);
+	});
+
 	it('moves rows into the slot they take over in other layouts', () => {
 		const rects = [rect(0, 0, 100, 100), rect(120, 0, 100, 100)];
 		const offsets = getOffsets('x', rects, ['a', 'b'], ['b', 'a']);
@@ -59,5 +68,22 @@ describe('getOffsets', () => {
 			{ x: 120, y: 0 },
 			{ x: -120, y: 0 },
 		]);
+	});
+});
+
+describe('getAxis', () => {
+	const element = document.createElement('div');
+
+	it('reads the axis from where the first two rows sit', () => {
+		expect(getAxis(element, [rect(0, 0, 100, 100), rect(120, 0, 100, 100)])).toBe('x');
+		expect(getAxis(element, [rect(0, 0, 100, 50), rect(0, 60, 100, 50)])).toBe('y');
+	});
+
+	it('falls back to the list styles with fewer than two rows', () => {
+		element.style.display = 'flex';
+		element.style.flexDirection = 'row';
+		document.body.appendChild(element);
+		expect(getAxis(element, [rect(0, 0, 100, 50)])).toBe('x');
+		element.remove();
 	});
 });

@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import type { PrimaryKey } from '@directus/types';
-import { getEndpoint } from '@directus/utils';
+import { isEqual } from 'lodash-es';
 import { computed, ref, watch } from 'vue';
-import api from '@/api';
 import VButton from '@/components/v-button.vue';
 import VForm from '@/components/v-form/v-form.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
@@ -16,6 +15,8 @@ const {
 	primaryKey,
 	savedItem = null,
 	hiddenFields = [],
+	read,
+	save,
 } = defineProps<{
 	collection: string;
 	primaryKey: PrimaryKey;
@@ -25,11 +26,12 @@ const {
 	saving: boolean;
 	/** The last saved item; the form reloads only when it's this one */
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
+	read: () => Promise<Record<string, any>>;
+	save: (edits: Record<string, any>) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
 	preview: [changes: Record<string, any>];
-	save: [edits: Record<string, any>];
 	back: [];
 }>();
 
@@ -51,7 +53,16 @@ const unavailable = ref(false);
 const icon = computed(() => collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
 const hasEdits = computed(() => Object.keys(edits.value).length > 0);
 
-watch(() => [collection, primaryKey], load, { immediate: true });
+// Edits left behind when moving to another block are saved to the block they were made on
+watch(
+	() => [collection, primaryKey, save] as const,
+	(_, previous) => {
+		const pending = edits.value;
+		if (previous && Object.keys(pending).length > 0) previous[2](pending);
+		load();
+	},
+	{ immediate: true },
+);
 
 watch(edits, (changes) => emit('preview', changes), { deep: true });
 
@@ -59,18 +70,17 @@ watch(edits, (changes) => emit('preview', changes), { deep: true });
 watch(
 	() => savedItem?.seq,
 	() => {
-		if (savedItem?.collection === collection && String(savedItem.item) === String(primaryKey)) load();
+		if (savedItem?.collection === collection && String(savedItem.item) === String(primaryKey)) load(true);
 	},
 );
 
-async function load() {
+async function load(keepEdits = false) {
 	loading.value = true;
 	unavailable.value = false;
-	edits.value = {};
+	if (!keepEdits) edits.value = {};
 
 	try {
-		const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(primaryKey)}`);
-		item.value = response.data.data;
+		item.value = await read();
 	} catch (error: any) {
 		// A missing or forbidden item is a state of the panel, not an error to interrupt with
 		const status = error?.response?.status;
@@ -83,6 +93,14 @@ async function load() {
 
 function discard() {
 	edits.value = {};
+}
+
+/** Typing during the save carries on: only values that are still what was sent count as saved */
+async function onSave() {
+	const sent = { ...edits.value };
+	if (!(await save(sent))) return;
+
+	edits.value = Object.fromEntries(Object.entries(edits.value).filter(([key, value]) => !isEqual(value, sent[key])));
 }
 </script>
 
@@ -114,7 +132,7 @@ function discard() {
 
 		<div v-if="hasEdits" class="footer">
 			<VButton secondary small :disabled="saving" @click="discard">{{ $t('discard_changes') }}</VButton>
-			<VButton small :loading="saving" @click="emit('save', edits)">{{ $t('save') }}</VButton>
+			<VButton small :loading="saving" @click="onSave">{{ $t('save') }}</VButton>
 		</div>
 	</div>
 </template>

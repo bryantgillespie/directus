@@ -1,11 +1,15 @@
 import { sameOrigin } from '@directus/utils/browser';
 import { BlockOverlay } from './block-overlay.ts';
+import { DraftRows } from './draft-rows.ts';
 import type { EditableElement } from './editable-element.ts';
 import { EditableStore } from './editable-store.ts';
+import { InlineEditor } from './inline-editor.ts';
 import { ListStore } from './list-store.ts';
 import type {
 	ConfirmData,
+	DraftRowsData,
 	HighlightElementData,
+	ListCapabilitiesData,
 	MoveRowData,
 	PaletteDragData,
 	PreviewData,
@@ -28,6 +32,7 @@ export class DirectusFrame {
 	private origin: string | null = null;
 	private confirmed = false;
 	private aiEnabled = false;
+	private blocksEnabled = false;
 	private theme: VisualEditingTheme | null = null;
 	private messages: VisualEditingMessages | null = null;
 
@@ -40,6 +45,10 @@ export class DirectusFrame {
 
 	isAiEnabled() {
 		return this.aiEnabled;
+	}
+
+	isBlocksEnabled() {
+		return this.blocksEnabled;
 	}
 
 	getTheme() {
@@ -85,7 +94,19 @@ export class DirectusFrame {
 		if (action === 'showEditableElements') this.receiveShowEditableElements(data);
 		if (action === 'saved') this.receiveSaved(data);
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
-		if (action === 'selectRow') BlockOverlay.select(data as SelectRowData);
+
+		if (action === 'selectRow') {
+			InlineEditor.commit();
+			BlockOverlay.select(data as SelectRowData);
+		}
+
+		if (action === 'listCapabilities') {
+			ListStore.setCapabilities(data as ListCapabilitiesData);
+			BlockOverlay.refreshCapabilities();
+			EditableStore.refreshInRow();
+		}
+
+		if (action === 'draftRows' && this.blocksEnabled) DraftRows.set(data as DraftRowsData);
 		if (action === 'hoverRow') BlockOverlay.hover(data as SelectRowData);
 		if (action === 'preview') EditableStore.preview(data as PreviewData);
 		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
@@ -115,6 +136,7 @@ export class DirectusFrame {
 		const confirmData = data as ConfirmData;
 		this.confirmed = true;
 		this.aiEnabled = !!confirmData?.aiEnabled;
+		this.blocksEnabled = !!confirmData?.blocks;
 		this.theme = confirmData?.theme ?? null;
 		this.messages = confirmData?.messages ?? null;
 	}

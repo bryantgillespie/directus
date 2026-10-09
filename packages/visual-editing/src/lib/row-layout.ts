@@ -4,7 +4,13 @@ export type Axis = 'x' | 'y';
 export type Point = { x: number; y: number };
 export type Gap = { index: number; main: number; crossStart: number; crossEnd: number };
 
-export function getAxis(element: HTMLElement): Axis {
+/** From where the first two rows sit when there are two, since the list's own CSS can mislead (wrappers, row-reverse) */
+export function getAxis(element: HTMLElement, rects: DOMRect[] = []): Axis {
+	if (rects.length >= 2) {
+		const [a, b] = rects as [DOMRect, DOMRect];
+		return Math.abs(b.left - a.left) > Math.abs(b.top - a.top) ? 'x' : 'y';
+	}
+
 	const style = getComputedStyle(element);
 
 	if (style.display.includes('flex')) return style.flexDirection.startsWith('row') ? 'x' : 'y';
@@ -24,6 +30,7 @@ export function getAxis(element: HTMLElement): Axis {
 export function getOffsets(axis: Axis, rects: DOMRect[], ids: string[], newRows: string[]): Point[] {
 	const offsets: Point[] = ids.map(() => ({ x: 0, y: 0 }));
 	const order = newRows.map((id) => ids.indexOf(id));
+	if (!rects.length || order.length !== ids.length || order.includes(-1)) return offsets;
 
 	if (axis === 'y') {
 		let cursor = rects[0]!.top;

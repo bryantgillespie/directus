@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed } from 'vue';
-import type { ListSchema, RowInfo } from '../composables/use-block-lists';
+import type { RowInfo } from '../composables/use-block-lists';
 import BlockOutlineList from './block-outline-list.vue';
 import VNotice from '@/components/v-notice.vue';
 
@@ -10,7 +10,8 @@ const { lists } = defineProps<{
 	rowInfo: Record<string, RowInfo>;
 	selected: SelectRowData;
 	saving: boolean;
-	getSchema: (list: ListData) => ListSchema | null;
+	getCreatableCollections: (list: ListData) => string[];
+	getRows: (list: ListData) => string[];
 	getListLabel: (list: ListData) => string;
 }>();
 
@@ -18,6 +19,7 @@ const emit = defineEmits<{
 	select: [list: ListData, row: string];
 	reorder: [list: ListData, rows: string[]];
 	remove: [list: ListData, row: string];
+	duplicate: [list: ListData, row: string];
 	hover: [list: ListData | null, row: string | null];
 	add: [list: ListData, collection: string];
 }>();
@@ -52,11 +54,13 @@ const childLists = computed(() => {
 			:row-info
 			:selected
 			:disabled="saving"
-			:get-schema
+			:get-creatable-collections
+			:get-rows
 			:get-list-label
 			@select="(...args) => emit('select', ...args)"
 			@reorder="(...args) => emit('reorder', ...args)"
 			@remove="(...args) => emit('remove', ...args)"
+			@duplicate="(...args) => emit('duplicate', ...args)"
 			@hover="(...args) => emit('hover', ...args)"
 			@add="(...args) => emit('add', ...args)"
 		/>

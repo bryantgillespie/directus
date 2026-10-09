@@ -1,11 +1,13 @@
 import { EditableList } from './editable-list.ts';
-import type { ListData, SelectRowData } from './types/index.ts';
+import type { ListCapabilities, ListCapabilitiesData, ListData, SelectRowData } from './types/index.ts';
 
 export class ListStore {
 	private static items: EditableList[] = [];
 	private static byElement = new WeakMap<Element, EditableList>();
 	private static lastSnapshot = '';
 	private static clickListener: ((event: MouseEvent) => void) | null = null;
+	/** Null until the editor says what it supports, so every list gets chrome until then */
+	private static capabilities: ListCapabilitiesData | null = null;
 
 	static getItemByKey(key: string) {
 		return ListStore.items.find((item) => item.key === key);
@@ -19,9 +21,23 @@ export class ListStore {
 		return ListStore.byElement.get(element);
 	}
 
+	static setCapabilities(capabilities: ListCapabilitiesData | null) {
+		ListStore.capabilities = capabilities;
+	}
+
+	static getCapabilities(list: EditableList): ListCapabilities | null {
+		if (!ListStore.capabilities) return { move: true, duplicate: true, remove: true };
+		return ListStore.capabilities[list.key] ?? null;
+	}
+
 	static addItem(item: EditableList) {
 		ListStore.items.push(item);
 		ListStore.byElement.set(item.element, item);
+	}
+
+	static removeItem(element: Element) {
+		ListStore.items = ListStore.items.filter((item) => item.element !== element);
+		ListStore.byElement.delete(element);
 	}
 
 	static removeDetached() {
@@ -34,6 +50,7 @@ export class ListStore {
 		ListStore.items = [];
 		ListStore.byElement = new WeakMap();
 		ListStore.lastSnapshot = '';
+		ListStore.capabilities = null;
 	}
 
 	/** Returns the lists in document order, or null when nothing changed since the last call */
@@ -51,16 +68,22 @@ export class ListStore {
 		return data;
 	}
 
-	/** The innermost registered row an element belongs to */
+	/**
+	 * The innermost row an element belongs to whose list is registered and editable. Rows of lists that
+	 * aren't (a typo'd marker, an unsupported relation) count as part of the row around them.
+	 */
 	static rowElementFromTarget(target: Element) {
-		const row = target.closest<HTMLElement>(EditableList.ROW_SELECTOR);
-		if (!row) return null;
+		let row = target.closest<HTMLElement>(EditableList.ROW_SELECTOR);
 
-		const listElement = EditableList.closestList(row);
-		const list = listElement ? ListStore.getItem(listElement) : undefined;
-		if (!list) return null;
+		while (row) {
+			const listElement = EditableList.closestList(row);
+			const list = listElement ? ListStore.getItem(listElement) : undefined;
+			if (list && ListStore.getCapabilities(list) && EditableList.rowId(row)) return { list, row };
 
-		return { list, row };
+			row = row.parentElement?.closest<HTMLElement>(EditableList.ROW_SELECTOR) ?? null;
+		}
+
+		return null;
 	}
 
 	static rowFromTarget(target: Element): SelectRowData {

@@ -5,6 +5,10 @@ export class EditableList {
 	static readonly ROW_SELECTOR = '[data-directus-row]';
 	private static readonly LIST_DATASET = 'directusList';
 	private static readonly ROW_DATASET = 'directusRow';
+	/** Set by the library on rows a draft created, which the site renders with an empty row marker */
+	static readonly DRAFT_ROW_DATASET = 'directusDraftRow';
+	/** Set by the library on markers inside those rows, whose item the site renders empty */
+	static readonly DRAFT_ITEM_DATASET = 'directusDraftItem';
 	private static readonly VALID_KEYS: Array<keyof ListConfig> = ['collection', 'item', 'field'];
 
 	readonly element: HTMLElement;
@@ -18,6 +22,10 @@ export class EditableList {
 		this.element = element;
 		this.key = key;
 		this.config = EditableList.listAttrToObject(element.dataset[EditableList.LIST_DATASET]!);
+
+		if (isBlank(String(this.config.item ?? ''))) {
+			this.config.item = element.dataset[EditableList.DRAFT_ITEM_DATASET] ?? this.config.item;
+		}
 	}
 
 	/** Collection, item, and field, plus a count for the same list rendered more than once */
@@ -52,8 +60,10 @@ export class EditableList {
 		return result as ListConfig;
 	}
 
+	/** The row's id, or the one assigned to a draft-created row; empty for a row with neither */
 	static rowId(row: HTMLElement) {
-		return row.dataset[EditableList.ROW_DATASET]!;
+		const id = row.dataset[EditableList.ROW_DATASET]!;
+		return isBlank(id) ? (row.dataset[EditableList.DRAFT_ROW_DATASET] ?? '') : id;
 	}
 
 	/** Closest list that owns the given element, skipping the element itself */
@@ -62,13 +72,19 @@ export class EditableList {
 	}
 
 	isValid() {
-		return !!this.config.collection && !!this.config.item && !!this.config.field;
+		return !!this.config.collection && !isBlank(String(this.config.item ?? '')) && !!this.config.field;
 	}
 
-	getRows(): HTMLElement[] {
+	/** Every row marker in the list, including draft-created rows that have no id yet */
+	getRowElements(): HTMLElement[] {
 		return Array.from(this.element.querySelectorAll<HTMLElement>(EditableList.ROW_SELECTOR)).filter(
 			(row) => EditableList.closestList(row) === this.element,
 		);
+	}
+
+	/** Rows with an id; draft-created rows without one are left out of block editing */
+	getRows(): HTMLElement[] {
+		return this.getRowElements().filter((row) => EditableList.rowId(row) !== '');
 	}
 
 	getRow(id: string) {
@@ -85,9 +101,14 @@ export class EditableList {
 			...this.config,
 			rows: this.getRows().map(EditableList.rowId),
 			parent:
-				parentKey && parentRow && EditableList.closestList(parentRow) === parentList
+				parentKey && parentRow && EditableList.rowId(parentRow) && EditableList.closestList(parentRow) === parentList
 					? { key: parentKey, row: EditableList.rowId(parentRow) }
 					: null,
 		};
 	}
+}
+
+/** Sites render a missing id as an empty value or the string "null" */
+export function isBlank(value: string | undefined) {
+	return value === undefined || value.trim() === '' || value.trim() === 'null';
 }

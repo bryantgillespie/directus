@@ -35,6 +35,7 @@ function setupFrame(overrides?: { connect?: boolean; confirm?: boolean; permitte
 				}
 			}),
 			isAiEnabled: vi.fn().mockReturnValue(false),
+			isBlocksEnabled: vi.fn().mockReturnValue(true),
 			getTheme: vi.fn().mockReturnValue(null),
 			getMessages: vi.fn().mockReturnValue(null),
 		});

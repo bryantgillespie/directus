@@ -7,9 +7,11 @@ import { sameOrigin } from '@directus/utils/browser';
 import type {
 	AddToContextData,
 	CheckFieldAccessData,
+	DraftRowsData,
 	EditConfig,
 	HighlightElementData,
 	InlineEditData,
+	ListCapabilitiesData,
 	ListData,
 	MoveRowData,
 	PaletteTargetData,
@@ -44,11 +46,25 @@ import { unexpectedError } from '@/utils/unexpected-error';
 import { PrivateViewHeaderBarActionButton } from '@/views/private';
 import OverlayItem from '@/views/private/components/overlay-item.vue';
 
-const { frameSrc, frameEl, showEditableElements, version } = defineProps<{
+const {
+	frameSrc,
+	frameEl,
+	showEditableElements,
+	version,
+	isBlockCollection = () => false,
+	editInPanel = () => false,
+	saveToVersion,
+} = defineProps<{
 	frameSrc: string;
 	frameEl?: HTMLIFrameElement;
 	showEditableElements?: boolean;
 	version: Pick<ContentVersion, 'key' | 'name'> | null;
+	/** Block items are saved into the page's version, so they stay editable on a draft without their own */
+	isBlockCollection?: (collection: string) => boolean;
+	/** Opens a block's fields in the editor's panel instead of the popover; returns whether it did */
+	editInPanel?: (collection: string, item: PrimaryKey) => boolean;
+	/** Saves into a version by merging with what it holds, so a save here can't drop the editor's block changes */
+	saveToVersion?: (collection: string, item: PrimaryKey, edits: Record<string, any>) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -90,9 +106,21 @@ const {
 	sendRowLabels,
 	sendRowOrder,
 	sendPaletteDrag,
+	sendListCapabilities,
+	sendDraftRows,
 } = useWebsiteFrame({ onClickEdit });
 
-defineExpose({ sendSaved, sendSelectRow, sendHoverRow, sendPreview, sendRowLabels, sendRowOrder, sendPaletteDrag });
+defineExpose({
+	sendSaved,
+	sendSelectRow,
+	sendHoverRow,
+	sendPreview,
+	sendRowLabels,
+	sendRowOrder,
+	sendPaletteDrag,
+	sendListCapabilities,
+	sendDraftRows,
+});
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
 
@@ -130,7 +158,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 	} = useCollectionPermissions('directus_versions');
 
 	useEventListener('message', (event) => {
-		if (!sameOrigin(event.origin, frameSrc)) {
+		// Same origin isn't enough: another tab or frame on the site could post too
+		if (!sameOrigin(event.origin, frameSrc) || event.source !== frameEl?.contentWindow) {
 			return;
 		}
 
@@ -178,6 +207,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		sendRowLabels,
 		sendRowOrder,
 		sendPaletteDrag,
+		sendListCapabilities,
+		sendDraftRows,
 	};
 
 	function receiveNavigation(data: unknown) {
@@ -234,7 +265,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		const collectionInfo = collectionsStore.getCollection(collection);
 		if (!collectionInfo) return false;
 
-		if (version && !collectionInfo.meta?.versioning) return false;
+		if (version && !collectionInfo.meta?.versioning && !isBlockCollection(collection)) return false;
 
 		if (userStore.isAdmin) return true;
 
@@ -257,6 +288,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 		send('confirm', {
 			aiEnabled,
+			blocks: true,
 			theme: getTheme(),
 			messages: {
 				edit: t('edit'),
@@ -306,6 +338,14 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		send('highlightElement', data);
 	}
 
+	function sendListCapabilities(data: ListCapabilitiesData) {
+		send('listCapabilities', data);
+	}
+
+	function sendDraftRows(data: DraftRowsData) {
+		send('draftRows', JSON.parse(JSON.stringify(data)));
+	}
+
 	function sendRowLabels(data: RowLabelsData) {
 		send('rowLabels', data);
 	}
@@ -314,11 +354,15 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		send('rowOrder', { key: data.key, rows: [...data.rows] });
 	}
 
-	/** Forwards a palette drag's pointer into the site's viewport, accounting for the frame's zoom */
+	/**
+	 * Forwards a palette drag's pointer into the site's viewport, accounting for the frame's zoom. Returns
+	 * whether the pointer is over the site.
+	 */
 	function sendPaletteDrag(pointer: { x: number; y: number; keys: string[] } | null) {
 		if (!pointer || !frameEl) {
 			paletteFrameBox = null;
-			return send('paletteDrag', null);
+			send('paletteDrag', null);
+			return false;
 		}
 
 		if (!paletteFrameBox) {
@@ -337,6 +381,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 				? { x: (pointer.x - rect.left) / scale, y: (pointer.y - rect.top) / scale, keys: [...pointer.keys] }
 				: null,
 		);
+
+		return inside;
 	}
 
 	function sendPreview(data: PreviewData) {
@@ -510,6 +556,14 @@ function useItemWithEdits() {
 		try {
 			let response;
 
+			if (version && saveToVersion) {
+				if (!(await saveToVersion(collection.value, primaryKey.value, edits.value))) return;
+
+				emit('saved', { collection: collection.value, primaryKey: primaryKey.value });
+				resetEdits();
+				return;
+			}
+
 			if (version) {
 				const versionId: PrimaryKey = await fetchOrCreateVersionId(version.key);
 				response = await api.post(`/versions/${versionId}/save`, edits.value);
@@ -583,9 +637,19 @@ function useItemWithEdits() {
 	}
 
 	async function onClickEdit(data: unknown) {
+		const { editConfig } = (data ?? {}) as { editConfig?: EditConfig };
+		if (editConfig?.collection && editConfig.item != null && editInPanel(editConfig.collection, editConfig.item)) return;
+
 		const success = setEditConfigData(data);
 		if (!success) return;
 		await nextTick();
+
+		// Block items without their own versioning are only editable as part of the page's draft
+		if (version && !collectionInfo.value?.meta?.versioning) {
+			notificationsStore.add({ title: t('visual_editor_not_in_draft'), type: 'warning' });
+			resetEditConfigData();
+			return;
+		}
 
 		const switchToDraftVersion = version === null && !!collectionInfo.value?.meta?.versioning;
 		hidePopoverArrow.value = switchToDraftVersion;

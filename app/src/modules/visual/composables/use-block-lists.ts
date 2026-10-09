@@ -1,11 +1,16 @@
+import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { getEndpoint, getFieldsFromTemplate } from '@directus/utils';
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
-import { computed, nextTick, type Ref, ref, watch } from 'vue';
+import { isPlainObject, pick } from 'lodash-es';
+import { v4 as uuid } from 'uuid';
+import { computed, type Ref, ref, watch } from 'vue';
 import api from '@/api';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
+import { usePermissionsStore } from '@/stores/permissions';
 import { useRelationsStore } from '@/stores/relations';
+import { useUserStore } from '@/stores/user';
 import { renderPlainStringTemplate } from '@/utils/render-string-template';
 import { unexpectedError } from '@/utils/unexpected-error';
 
@@ -35,33 +40,58 @@ type SaveTarget = Pick<ListData, 'key' | 'collection' | 'item'>;
 
 type RelationalChange = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
 
+/** Per list: its full row order on the draft, and which rows the draft created (with the block behind each) */
+export type DraftRows = Record<
+	string,
+	{ order: string[]; created: Record<string, { collection: string; item: string }> }
+>;
+
 export function useBlockLists({
 	version,
+	canUseDraft,
 	switchToDraft,
 	onSaved,
 }: {
 	version: Ref<Pick<ContentVersion, 'key'> | null>;
+	/** Whether the page URL can show a draft; without it edits go live, as in the classic editor */
+	canUseDraft: Ref<boolean>;
 	switchToDraft: () => Promise<void>;
 	onSaved: (target: SaveTarget) => void;
 }) {
 	const relationsStore = useRelationsStore();
 	const collectionsStore = useCollectionsStore();
 	const fieldsStore = useFieldsStore();
+	const permissionsStore = usePermissionsStore();
+	const userStore = useUserStore();
 
 	const lists = ref<ListData[]>([]);
 	const selected = ref<SelectRowData>(null);
 	const rowInfo = ref<Record<string, RowInfo>>({});
-	const saving = ref(false);
+	const pendingSaves = ref(0);
+	const saving = computed(() => pendingSaves.value > 0);
+	/** Saves run one at a time, so each one builds on the last instead of racing it */
+	let queue: Promise<unknown> = Promise.resolve();
+	/** Version ids by item and key; null when the item has no such version yet */
+	const versionIds = new Map<string, PrimaryKey | null>();
+	/** Rows with a duplicate in flight, so a double click makes one copy */
+	const duplicating = new Set<string>();
 	/** The last item whose fields were saved, so a fields panel showing it knows to reload */
 	const savedItem = ref<{ collection: string; item: PrimaryKey; seq: number } | null>(null);
 	/** Rows whose labels may have changed with an edit */
 	const staleRows = new Set<string>();
 	/** A just-inserted row to select once the site re-renders with it */
 	const pendingSelect = ref<{ key: string; index: number; count: number } | null>(null);
+	/**
+	 * Rows the draft created. Draft reads hide their ids, so the site renders them with a blank marker
+	 * and gets their ids from here; the outline lists them even when the site can't place them.
+	 */
+	const draftRows = ref<DraftRows>({});
+	/** Drafts read since the last save or site update, shared by the lists reading them */
+	const drafts = new Map<string, Promise<Record<string, any> | null>>();
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
-	watch(lists, fetchRowInfo);
+	watch(lists, refreshDraft);
 
 	return {
 		siteLists: lists,
@@ -71,13 +101,22 @@ export function useBlockLists({
 		saving,
 		pendingSelect,
 		savedItem,
+		draftRows,
+		getRows,
 		getSchema,
 		getListLabel,
+		isBlockCollection,
+		savesToDraft,
+		getCreatableCollections,
+		readRow,
+		readItem,
 		reorder,
 		remove,
 		insert,
 		duplicate,
 		getStarterValues,
+		getInsertFields,
+		getListFields,
 		updateRow,
 		updateItem,
 	};
@@ -121,12 +160,88 @@ export function useBlockLists({
 		};
 	}
 
+	/** Whether a collection holds blocks, from the schema alone, so it's known before any list reports in */
+	function isBlockCollection(collection: string) {
+		return relationsStore.relations.some(
+			(relation) =>
+				relation.meta?.one_allowed_collections?.includes(collection) ||
+				(relation.collection === collection && !!relation.meta?.one_field && !!relation.meta?.sort_field),
+		);
+	}
+
+	function savesToDraft(list: ListData) {
+		return !!getWriteVersion(chainOf(list)[0]!.collection);
+	}
+
+	/** Block types the user may add to a list */
+	function getCreatableCollections(list: ListData) {
+		const schema = getSchema(list);
+		if (!schema) return [];
+		if (userStore.isAdmin) return schema.allowedCollections;
+		if (schema.type === 'm2a' && !permissionsStore.hasPermission(schema.rowCollection, 'create')) return [];
+
+		return schema.allowedCollections.filter((collection) => permissionsStore.hasPermission(collection, 'create'));
+	}
+
 	function getListLabel(list: ListData) {
 		return fieldsStore.getField(list.collection, list.field)?.name ?? list.field;
 	}
 
 	function rowKey(list: ListData, row: string) {
 		return `${list.key}:${row}`;
+	}
+
+	/** The rows to show for a list: the site's, plus draft-created rows the site couldn't place */
+	function getRows(list: ListData) {
+		const draft = draftRows.value[list.key];
+		if (!draft) return list.rows;
+
+		const shown = new Set(list.rows);
+		return draft.order.filter((row) => shown.has(row) || row in draft.created);
+	}
+
+	/**
+	 * Also run after every save: the site doesn't count a new draft block until it gets its id from here,
+	 * so its lists don't change and wouldn't trigger this.
+	 */
+	async function refreshDraft() {
+		drafts.clear();
+		await fetchDraftRows();
+		fetchRowInfo();
+	}
+
+	async function fetchDraftRows() {
+		const next: DraftRows = {};
+
+		await Promise.all(
+			supportedLists.value.map(async (list) => {
+				const chain = chainOf(list);
+				const change = getDraftChange(await getDraft(chain[0]!), chain);
+				if (!change?.create.length) return;
+
+				const schema = getSchema(list)!;
+
+				try {
+					const rows = await readRows(list, []);
+					const created: DraftRows[string]['created'] = {};
+
+					for (const entry of change.create) {
+						const id = entry[schema.rowPrimaryKey];
+						if (id == null) continue;
+
+						const collection = schema.type === 'm2a' ? entry[schema.collectionField!] : schema.rowCollection;
+						const item = schema.type === 'm2a' ? entry[schema.junctionField!]?.[getPrimaryKey(collection)] : id;
+						if (item != null) created[String(id)] = { collection, item: String(item) };
+					}
+
+					next[list.key] = { order: rows.map((row) => String(row[schema.rowPrimaryKey])), created };
+				} catch {
+					// Without the order the site can't place them; they stay locked until publish
+				}
+			}),
+		);
+
+		if (JSON.stringify(next) !== JSON.stringify(draftRows.value)) draftRows.value = next;
 	}
 
 	/**
@@ -137,17 +252,21 @@ export function useBlockLists({
 		const pending = supportedLists.value
 			.map((list) => ({
 				list,
-				rows: list.rows.filter((row) => !rowInfo.value[rowKey(list, row)] || staleRows.has(rowKey(list, row))),
+				rows: getRows(list).filter((row) => !rowInfo.value[rowKey(list, row)] || staleRows.has(rowKey(list, row))),
 			}))
 			.filter(({ rows }) => rows.length > 0);
 
 		pending.forEach(({ list, rows }) => rows.forEach((row) => staleRows.delete(rowKey(list, row))));
+
+		// A draft may have been created since (e.g. by the classic edit popover), so misses are checked again
+		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
 		const fetched: Record<string, RowInfo> = {};
 
 		await Promise.all(
 			pending.map(async ({ list, rows }) => {
 				const schema = getSchema(list)!;
+				const wanted = new Set(rows);
 
 				const fields =
 					schema.type === 'm2a'
@@ -161,19 +280,18 @@ export function useBlockLists({
 						: [schema.rowPrimaryKey, ...getLabelFields(schema.rowCollection)];
 
 				try {
-					const response = await api.get(getEndpoint(schema.rowCollection), {
-						params: { filter: { [schema.rowPrimaryKey]: { _in: rows } }, fields, limit: -1 },
-					});
+					for (const row of await readRows(list, fields)) {
+						const id = String(row[schema.rowPrimaryKey]);
+						if (!wanted.has(id)) continue;
 
-					for (const row of response.data.data as Record<string, any>[]) {
 						const collection = schema.type === 'm2a' ? row[schema.collectionField!] : schema.rowCollection;
 						const item = schema.type === 'm2a' ? row[schema.junctionField!] : row;
-						const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
+						const itemPrimaryKey = getPrimaryKey(collection);
 
-						fetched[rowKey(list, String(row[schema.rowPrimaryKey]))] = {
+						fetched[rowKey(list, id)] = {
 							collection,
-							item: item?.[itemPrimaryKey],
-							label: getRowLabel(collection, item),
+							item: isPlainObject(item) ? item[itemPrimaryKey] : item,
+							label: getRowLabel(collection, isPlainObject(item) ? item : null),
 						};
 					}
 				} catch {
@@ -183,7 +301,7 @@ export function useBlockLists({
 		);
 
 		// Merged against the lists as they are now, since they may have changed while this was in flight
-		const onPage = new Set(supportedLists.value.flatMap((list) => list.rows.map((row) => rowKey(list, row))));
+		const onPage = new Set(supportedLists.value.flatMap((list) => getRows(list).map((row) => rowKey(list, row))));
 
 		const next = Object.fromEntries(
 			Object.entries({ ...rowInfo.value, ...fetched }).filter(([key]) => onPage.has(key)),
@@ -194,11 +312,189 @@ export function useBlockLists({
 		if (changed) rowInfo.value = next;
 	}
 
+	/** Only fields the user can read, since one forbidden field fails the whole request */
 	function getLabelFields(collection: string) {
-		const primaryKey = fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
+		const primaryKey = getPrimaryKey(collection);
 		const template = collectionsStore.getCollection(collection)?.meta?.display_template;
 		const fallback = LABEL_FIELDS.filter((field) => fieldsStore.getField(collection, field));
-		return [...new Set([primaryKey, ...getFieldsFromTemplate(template), ...fallback])];
+		const fields = [...new Set([primaryKey, ...getFieldsFromTemplate(template), ...fallback])];
+
+		if (userStore.isAdmin) return fields;
+
+		const permission = permissionsStore.getPermission(collection, 'read');
+		if (!permission || permission.access === 'none') return [];
+		if (!permission.fields || permission.fields.includes('*')) return fields;
+
+		return fields.filter((field) => permission.fields!.includes(field.split('.')[0]!));
+	}
+
+	function getPrimaryKey(collection: string) {
+		return fieldsStore.getPrimaryKeyFieldForCollection(collection)?.field ?? 'id';
+	}
+
+	/**
+	 * The lists from the top-level item down to this one. A list only nests under a row when it belongs
+	 * to that row's item; a list on something the row merely links to (like a form) stands on its own.
+	 */
+	function chainOf(list: ListData): ListData[] {
+		const parent = parentOf(list);
+		return parent ? [...chainOf(parent), list] : [list];
+	}
+
+	function parentOf(list: ListData) {
+		if (!list.parent) return null;
+
+		const parentList = lists.value.find((candidate) => candidate.key === list.parent!.key);
+		const parentSchema = parentList && getSchema(parentList);
+		if (!parentList || !parentSchema) return null;
+
+		if (parentSchema.type === 'o2m') {
+			const owned = list.collection === parentSchema.rowCollection && String(list.item) === list.parent.row;
+			return owned ? parentList : null;
+		}
+
+		if (!parentSchema.allowedCollections.includes(list.collection)) return null;
+
+		const info = rowInfo.value[rowKey(parentList, list.parent.row)];
+		return !info || (info.collection === list.collection && String(info.item) === String(list.item)) ? parentList : null;
+	}
+
+	/**
+	 * Reads a list's rows in order (every one, including rows the site hides) through its top-level item.
+	 * On a draft, the draft's stored change is applied to the published rows here rather than by a draft
+	 * read, because draft reads hide the ids of rows the draft created.
+	 */
+	async function readRows(list: ListData, fields: string[]): Promise<Record<string, any>[]> {
+		const chain = chainOf(list);
+		const root = chain[0]!;
+		const schema = getSchema(list)!;
+		const requested: string[] = [];
+		let prefix = '';
+
+		for (let i = 0; i < chain.length - 1; i++) {
+			const parentSchema = getSchema(chain[i]!)!;
+			prefix += `${chain[i]!.field}.`;
+			requested.push(`${prefix}${parentSchema.rowPrimaryKey}`);
+			if (parentSchema.type === 'm2a') prefix += `${parentSchema.junctionField}:${chain[i + 1]!.collection}.`;
+		}
+
+		prefix += `${list.field}.`;
+
+		const [response, draft] = await Promise.all([
+			api.get(`${getEndpoint(root.collection)}/${encodeURIComponent(root.item)}`, {
+				params: {
+					fields: [
+						...requested,
+						...[schema.rowPrimaryKey, schema.sortField, ...fields].map((field) => `${prefix}${field}`),
+					],
+				},
+			}),
+			getDraft(root),
+		]);
+
+		let node: Record<string, any> | null = response.data.data;
+
+		for (let i = 0; i < chain.length - 1; i++) {
+			const parentSchema = getSchema(chain[i]!)!;
+			const rowId = chain[i + 1]!.parent!.row;
+			const row = (node?.[chain[i]!.field] ?? []).find((r: any) => String(r?.[parentSchema.rowPrimaryKey]) === rowId);
+			node = parentSchema.type === 'm2a' ? row?.[parentSchema.junctionField!] : row;
+		}
+
+		const published: Record<string, any>[] = Array.isArray(node?.[list.field]) ? node[list.field].filter(isPlainObject) : [];
+		const change = getDraftChange(draft, chain);
+		if (!change) return published;
+
+		const primaryKey = schema.rowPrimaryKey;
+		const deleted = new Set(change.delete.map(String));
+
+		const rows = [
+			...published
+				.filter((row) => !deleted.has(String(row[primaryKey])))
+				.map((row) => {
+					const update = change.update.find((entry) => String(entry[primaryKey]) === String(row[primaryKey]));
+					return update ? mergeItem(schema.rowCollection, row, update) : row;
+				}),
+			// Rows a draft created without an id (integer keys) can't be addressed, so they're left out
+			...change.create.filter((entry) => entry[primaryKey] != null),
+		];
+
+		return rows
+			.map((row, index) => ({ row, index, sort: row[schema.sortField] ?? Infinity }))
+			.sort((a, b) => a.sort - b.sort || a.index - b.index)
+			.map(({ row }) => row);
+	}
+
+	/** The stored draft of a top-level item, or null when there's no draft open */
+	function getDraft(root: SaveTarget): Promise<Record<string, any> | null> {
+		const key = version.value?.key;
+		if (!key || !isVersioned(root.collection)) return Promise.resolve(null);
+
+		const cacheKey = versionKey(root.collection, root.item, key);
+
+		if (!drafts.has(cacheKey)) {
+			const read = getVersionId(root.collection, root.item, key, false).then(async (versionId) =>
+				// Asking for just `delta` fails once the version has content, so the whole version is read
+				versionId == null ? null : ((await api.get(`/versions/${versionId}`)).data.data.delta ?? null),
+			);
+
+			drafts.set(cacheKey, read);
+			read.catch(() => drafts.delete(cacheKey));
+		}
+
+		return drafts.get(cacheKey)!;
+	}
+
+	/** The draft's change to one list, found by following the lists' rows down from the top-level item */
+	function getDraftChange(draft: Record<string, any> | null, chain: ListData[]): RelationalChange | null {
+		let node = draft;
+
+		for (let i = 0; i < chain.length; i++) {
+			const change = node?.[chain[i]!.field];
+			if (!isChange(change)) return null;
+			if (i === chain.length - 1) return change;
+
+			const schema = getSchema(chain[i]!)!;
+			const rowId = chain[i + 1]!.parent!.row;
+			const entry = [...change.create, ...change.update].find((e) => String(e[schema.rowPrimaryKey]) === rowId);
+			node = schema.type === 'm2a' ? entry?.[schema.junctionField!] : entry;
+			if (!isPlainObject(node)) return null;
+		}
+
+		return null;
+	}
+
+	/** Reads a block's own item for the fields panel, from the draft when there is one */
+	async function readRow(list: ListData, row: string) {
+		const schema = getSchema(list)!;
+		const info = rowInfo.value[rowKey(list, row)];
+		if (!info) throw Object.assign(new Error('Unknown row'), { response: { status: 404 } });
+
+		const fields =
+			schema.type === 'm2a' ? [schema.collectionField!, `${schema.junctionField}:${info.collection}.*`] : ['*'];
+
+		const match = (await readRows(list, fields)).find((r) => String(r[schema.rowPrimaryKey]) === row);
+		const item = schema.type === 'm2a' ? match?.[schema.junctionField!] : match;
+		if (!isPlainObject(item)) throw Object.assign(new Error('Unknown row'), { response: { status: 404 } });
+
+		return item as Record<string, any>;
+	}
+
+	async function readItem(target: SaveTarget) {
+		const response = await api.get(`${getEndpoint(target.collection)}/${encodeURIComponent(target.item)}`, {
+			params: await getReadVersion(target),
+		});
+
+		return response.data.data as Record<string, any>;
+	}
+
+	/** Reading a version that doesn't exist yet fails, so a page without a draft reads as published */
+	async function getReadVersion(target: SaveTarget) {
+		const key = version.value?.key;
+		if (!key || !isVersioned(target.collection)) return {};
+
+		const versionId = await getVersionId(target.collection, target.item, key, false);
+		return versionId ? { version: key } : {};
 	}
 
 	function getRowLabel(collection: string, item: Record<string, any> | null) {
@@ -214,51 +510,104 @@ export function useBlockLists({
 		const previous = list.rows;
 		list.rows = rows;
 
-		const ok = await save(list, {
+		const ok = await save(list, async () => ({
 			create: [],
-			update: rows.map((id, index) => ({ [schema.rowPrimaryKey]: id, [schema.sortField]: index + 1 })),
+			update: (await withHiddenRows(list, rows)).map((id, index) => ({
+				[schema.rowPrimaryKey]: id,
+				[schema.sortField]: index + 1,
+			})),
 			delete: [],
-		});
+		}));
 
-		if (!ok) list.rows = previous;
+		if (!ok && list.rows === rows) list.rows = previous;
 		return ok;
+	}
+
+	/**
+	 * Puts the site's visible order into the full list, so rows it hides (like a hidden block) keep their
+	 * place and their sort values stay unique.
+	 */
+	async function withHiddenRows(list: ListData, visible: string[]) {
+		const schema = getSchema(list)!;
+
+		// Includes rows the draft created; their new sort folds into their create entry
+		const all = (await readRows(list, [])).map((row) => String(row[schema.rowPrimaryKey]));
+
+		const shown = new Set(visible);
+		if (visible.some((id) => !all.includes(id))) return visible;
+
+		const order = [...all];
+		let next = 0;
+
+		for (let i = 0; i < order.length; i++) {
+			if (shown.has(order[i]!)) order[i] = visible[next++]!;
+		}
+
+		return order;
 	}
 
 	async function remove(list: ListData, row: string) {
 		if (selected.value?.key === list.key && selected.value.row === row) selected.value = null;
-		await save(list, { create: [], update: [], delete: [row] });
+		await save(list, async () => ({ create: [], update: [], delete: [row] }));
 	}
 
 	async function insert(list: ListData, collection: string, edits: Record<string, any>, index: number) {
 		const schema = getSchema(list)!;
+		const visible = [...list.rows];
+
+		const item = getPrimaryKey(collection) in edits ? edits : withNewId(collection, edits);
 
 		const created =
 			schema.type === 'm2a'
-				? { [schema.collectionField!]: collection, [schema.junctionField!]: edits, [schema.sortField]: index + 1 }
-				: { ...edits, [schema.sortField]: index + 1 };
+				? withNewId(schema.rowCollection, { [schema.collectionField!]: collection, [schema.junctionField!]: item })
+				: item;
 
-		const update = list.rows.map((id, i) => ({
-			[schema.rowPrimaryKey]: id,
-			[schema.sortField]: i < index ? i + 1 : i + 2,
-		}));
+		pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
 
-		pendingSelect.value = { key: list.key, index, count: list.rows.length + 1 };
-		const ok = await save(list, { create: [created], update, delete: [] });
+		const ok = await save(list, async () => {
+			const order = await withHiddenRows(list, visible);
+			// Before the visible row it was dropped in front of, or after the last visible row
+			const anchor = visible[index] ?? null;
+			const position = anchor ? order.indexOf(anchor) : order.indexOf(visible[visible.length - 1]!) + 1;
+
+			return {
+				create: [{ ...created, [schema.sortField]: position + 1 }],
+				update: order.map((id, i) => ({ [schema.rowPrimaryKey]: id, [schema.sortField]: i < position ? i + 1 : i + 2 })),
+				delete: [],
+			};
+		});
+
 		if (!ok) pendingSelect.value = null;
 	}
 
 	async function duplicate(list: ListData, row: string) {
 		const schema = getSchema(list)!;
 		const info = rowInfo.value[rowKey(list, row)];
-		if (!info) return;
+		const key = rowKey(list, row);
+		if (!info || duplicating.has(key)) return;
+
+		duplicating.add(key);
 
 		try {
 			// For O2M rows the copy gets its parent from the insert, so the old foreign key is dropped
 			const omit = schema.type === 'o2m' ? getForeignKeys(list) : [];
-			const copy = await copyItem(info.collection, info.item, DUPLICATE_DEPTH, omit);
+			const children = getO2MFields(info.collection).map((field) => `${field}.*`);
+
+			const fields =
+				schema.type === 'm2a'
+					? [schema.collectionField!, ...['*', ...children].map((field) => `${schema.junctionField}:${info.collection}.${field}`)]
+					: ['*', ...children];
+
+			const match = (await readRows(list, fields)).find((r) => String(r[schema.rowPrimaryKey]) === row);
+			const item = schema.type === 'm2a' ? match?.[schema.junctionField!] : match;
+			if (!isPlainObject(item)) return;
+
+			const copy = toCreate(info.collection, item, DUPLICATE_DEPTH, omit);
 			await insert(list, info.collection, copy, list.rows.indexOf(row) + 1);
 		} catch (error) {
 			unexpectedError(error);
+		} finally {
+			duplicating.delete(key);
 		}
 	}
 
@@ -272,6 +621,8 @@ export function useBlockLists({
 		for (const field of fieldsStore.getFieldsForCollection(collection)) {
 			if (!['string', 'text'].includes(field.type) || field.schema?.is_primary_key) continue;
 			if (field.schema?.default_value != null || field.meta?.hidden || field.meta?.readonly) continue;
+			// Placeholder text would fail these on the second block of the same type
+			if (field.schema?.is_unique || field.meta?.validation) continue;
 
 			const text = field.meta?.options?.placeholder || field.name;
 
@@ -283,6 +634,12 @@ export function useBlockLists({
 		return values;
 	}
 
+	/** Fields of a new row that the insert fills in: its link to the parent and its sort */
+	function getInsertFields(list: ListData) {
+		const schema = getSchema(list);
+		return schema ? [schema.sortField, ...getForeignKeys(list)] : [];
+	}
+
 	function getForeignKeys(list: ListData) {
 		return relationsStore
 			.getRelationsForField(list.collection, list.field)
@@ -290,13 +647,21 @@ export function useBlockLists({
 			.map((relation) => relation.field);
 	}
 
-	/** Reads an item as a create payload, copying its O2M children instead of moving them */
-	async function copyItem(collection: string, primaryKey: PrimaryKey, depth: number, omit: string[] = []) {
-		const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(primaryKey)}`, {
-			params: { fields: ['*'] },
-		});
+	function getO2M(collection: string, field: string) {
+		return relationsStore
+			.getRelationsForField(collection, field)
+			.find((relation) => relation.related_collection === collection && relation.meta?.one_field === field);
+	}
 
-		const item: Record<string, any> = response.data.data;
+	function getO2MFields(collection: string) {
+		return fieldsStore
+			.getFieldsForCollection(collection)
+			.filter((field) => getO2M(collection, field.field))
+			.map((field) => field.field);
+	}
+
+	/** Turns a read item into a create payload with new ids, copying its O2M children instead of moving them */
+	function toCreate(collection: string, item: Record<string, any>, depth: number, omit: string[] = []) {
 		const copy: Record<string, any> = {};
 
 		for (const field of fieldsStore.getFieldsForCollection(collection)) {
@@ -305,15 +670,19 @@ export function useBlockLists({
 			if (value === undefined || field.schema?.is_primary_key || omit.includes(field.field)) continue;
 			if (AUTO_FIELD_SPECIALS.some((special) => field.meta?.special?.includes(special))) continue;
 
-			const o2m = relationsStore
-				.getRelationsForField(collection, field.field)
-				.find((relation) => relation.related_collection === collection && relation.meta?.one_field === field.field);
+			const o2m = getO2M(collection, field.field);
 
 			if (o2m) {
-				if (depth > 0 && Array.isArray(value)) {
-					copy[field.field] = await Promise.all(
-						value.map((child) => copyItem(o2m.collection, child, depth - 1, [o2m.field])),
-					);
+				// A block the draft created holds its children as a change rather than a list
+				let children: Record<string, any>[] = Array.isArray(value) ? value : [];
+				if (isChange(value)) children = value.create;
+
+				if (depth > 1 && children.length) {
+					copy[field.field] = {
+						create: children.filter(isPlainObject).map((child) => toCreate(o2m.collection, child, depth - 1, [o2m.field])),
+						update: [],
+						delete: [],
+					};
 				}
 
 				continue;
@@ -322,7 +691,21 @@ export function useBlockLists({
 			copy[field.field] = value;
 		}
 
-		return copy;
+		return withNewId(collection, copy);
+	}
+
+	/**
+	 * New items get their id up front (uuid keys only), so a draft can point at a block it created. An
+	 * integer id chosen here would collide with the database's own numbering once published.
+	 */
+	function withNewId(collection: string, values: Record<string, any>) {
+		const field = fieldsStore.getPrimaryKeyFieldForCollection(collection);
+		return field?.type === 'uuid' ? { ...values, [field.field]: uuid() } : values;
+	}
+
+	/** Fields holding lists of blocks, which the outline edits rather than the fields panel */
+	function getListFields(collection: string) {
+		return getO2MFields(collection).filter((field) => getO2M(collection, field)?.meta?.sort_field);
 	}
 
 	async function updateRow(list: ListData, row: string, edits: Record<string, any>) {
@@ -330,7 +713,7 @@ export function useBlockLists({
 		const info = rowInfo.value[rowKey(list, row)];
 		if (!info) return false;
 
-		const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(info.collection)?.field ?? 'id';
+		const itemPrimaryKey = getPrimaryKey(info.collection);
 
 		const update =
 			schema.type === 'm2a'
@@ -342,7 +725,7 @@ export function useBlockLists({
 					}
 				: { [schema.rowPrimaryKey]: row, ...edits };
 
-		const ok = await save(list, { create: [], update: [update], delete: [] });
+		const ok = await save(list, async () => ({ create: [], update: [update], delete: [] }));
 
 		if (ok) {
 			markSaved(info.collection, info.item);
@@ -358,95 +741,188 @@ export function useBlockLists({
 	}
 
 	/** Saves edits straight to an item, e.g. the page that owns the top-level list */
-	async function updateItem(target: SaveTarget, edits: Record<string, any>) {
-		saving.value = true;
-
-		try {
-			await write(target.collection, target.item, edits);
+	function updateItem(target: SaveTarget, edits: Record<string, any>) {
+		return enqueue(async () => {
+			const key = getWriteVersion(target.collection);
+			await write(target.collection, target.item, edits, key);
+			await afterWrite(key);
 			onSaved(target);
 			markSaved(target.collection, target.item);
-			return true;
-		} catch (error) {
-			unexpectedError(error);
-			return false;
-		} finally {
-			saving.value = false;
-		}
+		});
+	}
+
+	/** Runs a save after the ones before it; resolves to whether it worked */
+	function enqueue(task: () => Promise<void>) {
+		pendingSaves.value++;
+
+		const run = queue.then(task).then(
+			() => true,
+			(error) => {
+				unexpectedError(error);
+				return false;
+			},
+		);
+
+		queue = run.finally(() => pendingSaves.value--);
+		return run;
 	}
 
 	/**
 	 * Writes a relational change to the list's parent item. When a version is active and the parent
 	 * isn't versioned (e.g. cards inside a pricing block), the change is nested up through parent lists
 	 * until it reaches a versioned item, matching how block edits are stored on a versioned page.
+	 * The change is built once it's this save's turn, from data that includes the saves before it.
 	 */
-	async function save(list: ListData, change: RelationalChange) {
-		saving.value = true;
+	function save(list: ListData, buildChange: () => Promise<RelationalChange>) {
+		return enqueue(async () => {
+			const chain = chainOf(list);
+			const key = getWriteVersion(chain[0]!.collection);
+			let payload: Record<string, any> = { [list.field]: await buildChange() };
+			let index = chain.length - 1;
 
-		try {
-			if (!version.value && isVersioned(rootOf(list).collection)) {
-				await switchToDraft();
-				await nextTick();
-			}
-
-			let target = list;
-			let payload: Record<string, any> = { [list.field]: change };
-
-			while (version.value && !isVersioned(target.collection) && target.parent) {
-				const parentList = lists.value.find((candidate) => candidate.key === target.parent!.key);
-				const parentSchema = parentList ? getSchema(parentList) : null;
-				if (!parentList || !parentSchema) break;
-
-				const itemPrimaryKey = fieldsStore.getPrimaryKeyFieldForCollection(target.collection)?.field ?? 'id';
-				const item = { [itemPrimaryKey]: target.item, ...payload };
+			while (key && !isVersioned(chain[index]!.collection) && index > 0) {
+				const target = chain[index]!;
+				const parentList = chain[index - 1]!;
+				const parentSchema = getSchema(parentList)!;
+				const item = { [getPrimaryKey(target.collection)]: target.item, ...payload };
 
 				const row =
 					parentSchema.type === 'm2a'
 						? {
-								[parentSchema.rowPrimaryKey]: target.parent.row,
+								[parentSchema.rowPrimaryKey]: target.parent!.row,
 								[parentSchema.collectionField!]: target.collection,
 								[parentSchema.junctionField!]: item,
 							}
 						: item;
 
 				payload = { [parentList.field]: { create: [], update: [row], delete: [] } };
-				target = parentList;
+				index--;
 			}
 
-			await write(target.collection, target.item, payload);
+			const target = chain[index]!;
+			await write(target.collection, target.item, payload, isVersioned(target.collection) ? key : null);
+			await afterWrite(key);
 			onSaved(list);
-			return true;
-		} catch (error) {
-			unexpectedError(error);
-			return false;
-		} finally {
-			saving.value = false;
-		}
+			if (key) refreshDraft();
+		});
 	}
 
-	async function write(collection: string, item: PrimaryKey, payload: Record<string, any>) {
-		if (!version.value && isVersioned(collection)) {
-			await switchToDraft();
-			await nextTick();
-		}
+	/** The version a write goes to: the open one, or the draft when editing a versioned page's published view */
+	function getWriteVersion(collection: string) {
+		if (!isVersioned(collection)) return null;
+		if (version.value) return version.value.key;
+		return canUseDraft.value ? VERSION_KEY_DRAFT : null;
+	}
 
-		if (version.value && isVersioned(collection)) {
-			const versionId = await fetchOrCreateVersionId(collection, item, version.value.key);
-			await api.post(`/versions/${versionId}/save`, payload);
-		} else {
+	/** The first edit on a published view lands in the draft, then the page switches to show it */
+	async function afterWrite(key: string | null) {
+		if (key && !version.value) await switchToDraft();
+	}
+
+	/**
+	 * Versions store one change per top-level field, so saving `blocks` again would replace the earlier
+	 * change. The new change is merged into the stored one first: creates and deletes add up, updates to
+	 * the same row combine, and updates or deletes of a row the draft created change its create entry.
+	 */
+	async function write(collection: string, item: PrimaryKey, payload: Record<string, any>, key: string | null) {
+		if (!key) {
 			await api.patch(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, payload);
+			return;
 		}
+
+		const versionId = (await getVersionId(collection, item, key, true))!;
+		let current: Record<string, any> | null;
+
+		try {
+			current = (await api.get(`/versions/${versionId}`)).data.data.delta;
+		} catch (error) {
+			// Published or discarded elsewhere. A fresh draft would get a change made against the old one, so
+			// this save fails and the next one starts over
+			versionIds.delete(versionKey(collection, item, key));
+			throw error;
+		}
+
+		const merged = mergeItem(collection, current ?? {}, payload);
+		drafts.clear();
+		await api.post(`/versions/${versionId}/save`, pick(merged, Object.keys(payload)));
 	}
 
-	function rootOf(list: ListData): ListData {
-		const parent = list.parent && lists.value.find((candidate) => candidate.key === list.parent!.key);
-		return parent ? rootOf(parent) : list;
+	function mergeItem(collection: string, base: Record<string, any>, incoming: Record<string, any>) {
+		const result = { ...base };
+
+		for (const [field, value] of Object.entries(incoming)) {
+			const current = base[field];
+			const o2m = getO2M(collection, field);
+
+			if (o2m && isChange(current) && isChange(value)) {
+				result[field] = mergeChange(o2m.collection, current, value);
+				continue;
+			}
+
+			const m2o = relationsStore
+				.getRelationsForField(collection, field)
+				.find((relation) => relation.collection === collection && relation.field === field);
+
+			const related = m2o?.meta?.one_collection_field
+				? (incoming[m2o.meta.one_collection_field] ?? base[m2o.meta.one_collection_field])
+				: m2o?.related_collection;
+
+			result[field] = related && isPlainObject(current) && isPlainObject(value) ? mergeItem(related, current, value) : value;
+		}
+
+		return result;
+	}
+
+	function mergeChange(collection: string, base: RelationalChange, incoming: RelationalChange): RelationalChange {
+		const primaryKey = getPrimaryKey(collection);
+		const create = [...base.create, ...incoming.create];
+		const update = [...base.update];
+
+		const findIn = (entries: Record<string, any>[], id: unknown) =>
+			id == null ? -1 : entries.findIndex((other) => String(other[primaryKey]) === String(id));
+
+		for (const entry of incoming.update) {
+			const createIndex = findIn(create, entry[primaryKey]);
+			const updateIndex = findIn(update, entry[primaryKey]);
+
+			if (createIndex !== -1) create[createIndex] = mergeItem(collection, create[createIndex]!, entry);
+			else if (updateIndex !== -1) update[updateIndex] = mergeItem(collection, update[updateIndex]!, entry);
+			else update.push(entry);
+		}
+
+		const deleted = [...new Set([...base.delete, ...incoming.delete].map(String))];
+		const isDeleted = (entry: Record<string, any>) => deleted.includes(String(entry[primaryKey]));
+
+		return {
+			// Deleting a row the draft created just drops its create; there's nothing to delete on publish
+			create: create.filter((entry) => !isDeleted(entry)),
+			update: update.filter((entry) => !isDeleted(entry)),
+			delete: deleted.filter((id) => findIn(create, id) === -1),
+		};
+	}
+
+	function isChange(value: unknown): value is RelationalChange {
+		return (
+			isPlainObject(value) &&
+			Array.isArray((value as any).create) &&
+			Array.isArray((value as any).update) &&
+			Array.isArray((value as any).delete)
+		);
 	}
 
 	function isVersioned(collection: string) {
 		return !!collectionsStore.getCollection(collection)?.meta?.versioning;
 	}
 
-	async function fetchOrCreateVersionId(collection: string, item: PrimaryKey, key: string) {
+	function versionKey(collection: string, item: PrimaryKey, key: string) {
+		return `${collection}:${item}:${key}`;
+	}
+
+	async function getVersionId(collection: string, item: PrimaryKey, key: string, create: boolean) {
+		const cacheKey = versionKey(collection, item, key);
+		const cached = versionIds.get(cacheKey);
+		if (cached != null || (cached === null && !create)) return cached;
+
 		const {
 			data: { data: existing },
 		} = await api.get('/versions', {
@@ -457,12 +933,21 @@ export function useBlockLists({
 			},
 		});
 
-		if (existing.length) return existing[0].id;
+		if (existing.length) {
+			versionIds.set(cacheKey, existing[0].id);
+			return existing[0].id as PrimaryKey;
+		}
+
+		if (!create) {
+			versionIds.set(cacheKey, null);
+			return null;
+		}
 
 		const {
 			data: { data: created },
 		} = await api.post('/versions', { key, collection, item: String(item) });
 
-		return created.id;
+		versionIds.set(cacheKey, created.id);
+		return created.id as PrimaryKey;
 	}
 }
