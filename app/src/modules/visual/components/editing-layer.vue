@@ -8,6 +8,9 @@ import type {
 	AddToContextData,
 	CheckFieldAccessData,
 	DraftRowsData,
+	InlineInputData,
+	PresenceData,
+	PresenceMessage,
 	EditConfig,
 	HighlightElementData,
 	InlineEditData,
@@ -50,6 +53,7 @@ const {
 	frameSrc,
 	frameEl,
 	showEditableElements,
+	zoom,
 	version,
 	isBlockCollection = () => false,
 	editInPanel = () => false,
@@ -58,6 +62,8 @@ const {
 	frameSrc: string;
 	frameEl?: HTMLIFrameElement;
 	showEditableElements?: boolean;
+	/** The frame's zoom, which presence tags undo to keep the editor's size */
+	zoom?: number;
 	version: Pick<ContentVersion, 'key' | 'name'> | null;
 	/** Block items are saved into the page's version, so they stay editable on a draft without their own */
 	isBlockCollection?: (collection: string) => boolean;
@@ -75,6 +81,7 @@ const emit = defineEmits<{
 	removeRow: [data: RowRef];
 	duplicateRow: [data: RowRef];
 	inlineEdit: [data: InlineEditData];
+	inlineInput: [data: InlineInputData];
 	paletteTarget: [data: PaletteTargetData];
 	saved: [data: { collection: string; primaryKey: PrimaryKey }];
 	switchVersion: [versionKey: ContentVersion['key'], onSwitched: () => void];
@@ -108,6 +115,7 @@ const {
 	sendPaletteDrag,
 	sendListCapabilities,
 	sendDraftRows,
+	sendPresence,
 } = useWebsiteFrame({ onClickEdit });
 
 defineExpose({
@@ -120,6 +128,7 @@ defineExpose({
 	sendPaletteDrag,
 	sendListCapabilities,
 	sendDraftRows,
+	sendPresence,
 });
 
 useVisualEditingAi({ sendSaved, sendHighlightElement });
@@ -188,6 +197,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (action === 'removeRow') emit('removeRow', data as RowRef);
 		if (action === 'duplicateRow') emit('duplicateRow', data as RowRef);
 		if (action === 'inlineEdit') emit('inlineEdit', data as InlineEditData);
+		if (action === 'inlineInput') emit('inlineInput', data as InlineInputData);
 		if (action === 'paletteTarget') emit('paletteTarget', data as PaletteTargetData);
 	});
 
@@ -196,6 +206,13 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		(newValue, oldValue) => {
 			if (newValue !== oldValue) sendShowEditableElements(newValue);
 		},
+	);
+
+	let lastPresence: PresenceData = {};
+
+	watch(
+		() => zoom,
+		() => send('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage),
 	);
 
 	return {
@@ -209,6 +226,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		sendPaletteDrag,
 		sendListCapabilities,
 		sendDraftRows,
+		sendPresence,
 	};
 
 	function receiveNavigation(data: unknown) {
@@ -344,6 +362,11 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	function sendDraftRows(data: DraftRowsData) {
 		send('draftRows', JSON.parse(JSON.stringify(data)));
+	}
+
+	function sendPresence(data: PresenceData) {
+		lastPresence = JSON.parse(JSON.stringify(data));
+		send('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage);
 	}
 
 	function sendRowLabels(data: RowLabelsData) {

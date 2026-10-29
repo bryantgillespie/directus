@@ -98,6 +98,39 @@ export type InlineEditData = {
 
 export type SelectRowData = RowRef | null;
 
+/** A plain text field being edited in place: its live value while typing, or null once the edit ends */
+export type InlineInputData = {
+	collection: string;
+	item: PrimaryKey;
+	field: string;
+	value: string | null;
+};
+
+/** Someone else editing alongside, on a block as a whole (field null) or one of its fields */
+export type PresenceUser = {
+	name: string;
+	color: string;
+	field: string | null;
+	fieldName: string | null;
+	/** Drawn like the editor's own avatar: the image, or the initial on its background */
+	avatar: PresenceAvatar;
+};
+
+export type PresenceAvatar = {
+	/** A data URL, since the site can't load the editor's assets with its login */
+	image: string | null;
+	initial: string | null;
+	background: string;
+	foreground: string;
+	font: string;
+};
+
+/** Who else is on each block, by list key and row id */
+export type PresenceData = Record<string, Record<string, PresenceUser[]>>;
+
+/** The editor's zoom on the site comes along, so the tags can stay the size they are in the editor */
+export type PresenceMessage = { scale: number; blocks: PresenceData };
+
 /** A list's rows in their new order */
 export type MoveRowData = { key: string; rows: string[] };
 
@@ -131,6 +164,7 @@ export type ReceiveAction =
 	| 'removeRow'
 	| 'duplicateRow'
 	| 'inlineEdit'
+	| 'inlineInput'
 	| 'paletteTarget';
 
 export type SendAction =
@@ -147,4 +181,5 @@ export type SendAction =
 	| 'inlineElements'
 	| 'paletteDrag'
 	| 'listCapabilities'
-	| 'draftRows';
+	| 'draftRows'
+	| 'presence';

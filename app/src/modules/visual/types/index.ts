@@ -3,6 +3,7 @@ import type {
 	CheckFieldAccessData,
 	EditConfig,
 	InlineEditData,
+	InlineInputData,
 	ListData,
 	MoveRowData,
 	PaletteTargetData,
@@ -26,5 +27,6 @@ export type ReceiveData =
 	| { action: 'removeRow'; data: RowRef }
 	| { action: 'duplicateRow'; data: RowRef }
 	| { action: 'inlineEdit'; data: InlineEditData }
+	| { action: 'inlineInput'; data: InlineInputData }
 	| { action: 'paletteTarget'; data: PaletteTargetData }
 	| { action: null; data: null };

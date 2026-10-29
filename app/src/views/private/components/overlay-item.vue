@@ -5,7 +5,7 @@ import { ContentVersion, Field, PrimaryKey, Relation } from '@directus/types';
 import { getEndpoint } from '@directus/utils';
 import { useElementSize } from '@vueuse/core';
 import { isEmpty, set, uniqBy } from 'lodash-es';
-import { computed, type Ref, ref, toRefs, unref, useTemplateRef, watch } from 'vue';
+import { computed, inject, type Ref, ref, toRefs, unref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import PrivateViewHeaderBarActionButton from '../private-view/components/private-view-header-bar-action-button.vue';
@@ -114,11 +114,20 @@ const { info: collectionInfo, primaryKeyField } = useCollection(collection);
 let collab: ReturnType<typeof useCollab> | undefined;
 let relatedCollab: ReturnType<typeof useCollab> | undefined;
 
+/** The draft of the item this one is edited inside, so its typing stays out of the published item's room */
+const parentDraft = inject<Ref<PrimaryKey | null>>('collab-scope', ref(null));
+const collabScope = computed(() => (props.version || !parentDraft.value ? null : String(parentDraft.value)));
+
 if (
 	!collection.value.startsWith('directus_') &&
 	(!relatedCollection.value || !relatedCollection.value.startsWith('directus_'))
 ) {
-	if (relatedCollection.value) {
+	// An M2A row's collection is only known once the row loads, so its room joins then
+	if (props.junctionField) {
+		const relatedCollabCollection = computed(() =>
+			relatedCollection.value && !relatedCollection.value.startsWith('directus_') ? relatedCollection.value : '',
+		);
+
 		const relatedInitialValues = computed(() => (initialValues.value ?? {})[props.junctionField!] ?? {});
 
 		const relatedInternalEdits = computed({
@@ -131,17 +140,20 @@ if (
 		});
 
 		relatedCollab = useCollab(
-			relatedCollection as any,
+			relatedCollabCollection,
 			relatedPrimaryKey,
 			ref(null),
 			relatedInitialValues,
 			relatedInternalEdits,
 			refresh,
 			overlayActive,
+			{ scope: collabScope },
 		);
 	}
 
-	collab = useCollab(collection, primaryKey, ref(null), initialValues, internalEdits, refresh, overlayActive);
+	collab = useCollab(collection, primaryKey, ref(null), initialValues, internalEdits, refresh, overlayActive, {
+		scope: collabScope,
+	});
 }
 
 const isNew = computed(() => props.primaryKey === '+' && props.relatedPrimaryKey === '+');

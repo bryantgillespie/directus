@@ -1,6 +1,6 @@
 import { useEnv } from '@directus/env';
 import { ForbiddenError, InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
-import { ClientMessage, type WebSocketClient, WS_TYPE } from '@directus/types';
+import { ClientMessage, ITEM_FOCUS, type WebSocketClient, WS_TYPE } from '@directus/types';
 import { toArray } from '@directus/utils';
 import { difference, intersection, isEmpty, upperFirst } from 'lodash-es';
 import getDatabase from '../../database/index.js';
@@ -146,6 +146,10 @@ export class CollabHandler {
 						event.keys = keys;
 
 						const roomsToUpdate = Object.values(this.roomManager.rooms).filter((room) => {
+							if (room.scope && event.collection === 'directus_versions') {
+								return keys.some((key) => String(key) === room.scope);
+							}
+
 							// Versioned Rooms
 							if (room.version) {
 								return event.collection === 'directus_versions' && keys.some((key) => String(key) === room.version);
@@ -374,6 +378,7 @@ export class CollabHandler {
 			message.item,
 			message.version ?? null,
 			message.initialChanges,
+			message.scope ?? null,
 		);
 
 		await room.join(client, message.color);
@@ -505,7 +510,7 @@ export class CollabHandler {
 				reason: `No access to room ${message.room} or room does not exist`,
 			});
 
-		if (message.field) {
+		if (message.field && message.field !== ITEM_FOCUS) {
 			await this.checkFieldsAccess(client, room, message.field, 'focus on');
 		}
 

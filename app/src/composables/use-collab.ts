@@ -7,6 +7,7 @@ import {
 	ClientMessage,
 	Color,
 	Item,
+	ITEM_FOCUS,
 	PrimaryKey,
 	ServerError,
 	ServerMessage,
@@ -105,6 +106,16 @@ export function useCollab(
 	edits: Ref<Item>,
 	getItem: (opts?: { silent?: boolean }) => Promise<void>,
 	active?: Ref<boolean>,
+	options: {
+		/** Keep a focus on the item as a whole while no field has it, so others see who's on the item */
+		focusItem?: Ref<boolean>;
+		/** Replaces leaving for the collection page when someone deletes the item */
+		onDelete?: () => void;
+		/** Skips the "item updated" toast when someone saves */
+		quiet?: boolean;
+		/** A draft the item is edited in as part of another item, which gets it a room apart from the item's own */
+		scope?: Ref<string | null>;
+	} = {},
 ): {
 	update: (changes: Item) => void;
 	clearCollidingChanges: () => void;
@@ -180,12 +191,19 @@ export function useCollab(
 	});
 
 	watch(
-		[collection, item, version, () => active?.value, connected],
+		[collection, item, version, () => options.scope?.value, () => active?.value, connected],
 		() => {
 			leave();
 			join();
 		},
 		{ flush: 'post' },
+	);
+
+	watch(
+		() => options.focusItem?.value,
+		() => {
+			if (roomId.value) onFocus(idleFocus());
+		},
 	);
 
 	eventHandlers.push(
@@ -226,6 +244,7 @@ export function useCollab(
 			item: item.value ? String(item.value) : null,
 			color: sessionStorage.getItem(SESSION_COLOR_KEY),
 			version: version.value?.id ?? null,
+			scope: options.scope?.value ?? null,
 			initialChanges: edits.value,
 		});
 	}, 10);
@@ -306,7 +325,7 @@ export function useCollab(
 			const context = {
 				onFieldUpdate: (value: unknown) => onFieldUpdate(field, value),
 				onFieldUnset: () => onFieldUnset(field),
-				onBlur: () => onFocus(null),
+				onBlur: () => onFocus(idleFocus()),
 				focusedBy,
 				onFocus: () => onFocus(field),
 			};
@@ -364,6 +383,12 @@ export function useCollab(
 		}
 
 		focused.value = message.focuses;
+
+		if (idleFocus()) onFocus(idleFocus());
+	}
+
+	function idleFocus() {
+		return options.focusItem?.value ? ITEM_FOCUS : null;
 	}
 
 	function receiveUpdate(message: UpdateMessage) {
@@ -411,6 +436,15 @@ export function useCollab(
 	}
 
 	async function receiveDelete() {
+		if (options.onDelete) {
+			roomId.value = null;
+			connectionId.value = null;
+			users.value = [];
+			focused.value = {};
+			options.onDelete();
+			return;
+		}
+
 		notificationsStore.add({
 			title: t('item_deleted'),
 			persist: true,
@@ -487,7 +521,7 @@ export function useCollab(
 		}
 
 		// Skip the toast in auto-save (versioned) mode — every keystroke would surface it.
-		if (version.value !== null) return;
+		if (version.value !== null || options.quiet) return;
 
 		// Prevent duplicate messages on sender side, kinda hacky
 		if (!notificationsStore.queue.some((notify) => notify.title === t('item_update_success')))
@@ -545,8 +579,8 @@ export function useCollab(
 	}
 
 	const onFocus = debounce((field: string | null) => {
-		if (field && Object.values(focused.value).includes(field)) return;
-		if (field && !fieldsStore.getField(collection.value, field)?.schema) return;
+		if (field && field !== ITEM_FOCUS && Object.values(focused.value).includes(field)) return;
+		if (field && field !== ITEM_FOCUS && !fieldsStore.getField(collection.value, field)?.schema) return;
 
 		sendMessage({
 			action: ACTION.CLIENT.FOCUS,

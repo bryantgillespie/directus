@@ -25,6 +25,11 @@ export type {
 	ListCapabilities,
 	ListCapabilitiesData,
 	DraftRowsData,
+	InlineInputData,
+	PresenceAvatar,
+	PresenceUser,
+	PresenceData,
+	PresenceMessage,
 } from './directus.ts';
 
 export type EditConfigStrict = DirectusEditConfig;

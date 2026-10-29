@@ -119,6 +119,8 @@ export function useBlockLists({
 		getListFields,
 		updateRow,
 		updateItem,
+		getVersionId,
+		refreshAll,
 	};
 
 	function getSchema(list: Pick<ListData, 'collection' | 'field'>): ListSchema | null {
@@ -208,6 +210,17 @@ export function useBlockLists({
 		drafts.clear();
 		await fetchDraftRows();
 		fetchRowInfo();
+	}
+
+	/** After someone else saves: their changes can be to any row, the draft, its labels, or which drafts exist */
+	function refreshAll() {
+		versionIds.clear();
+
+		for (const list of lists.value) {
+			for (const row of getRows(list)) staleRows.add(rowKey(list, row));
+		}
+
+		return refreshDraft();
 	}
 
 	async function fetchDraftRows() {

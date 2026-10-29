@@ -637,7 +637,7 @@ function useUrls() {
 									:title="$t('live_preview.iframe_title')"
 									@load="onIframeLoad"
 								/>
-								<slot name="overlay" :frame-el :frame-src />
+								<slot name="overlay" :frame-el :frame-src :zoom />
 								<EditingLayer
 									v-if="visualEditingEnabled && !overlayProvided"
 									:frame-el="frameEl"
@@ -671,7 +671,7 @@ function useUrls() {
 						:title="$t('live_preview.iframe_title')"
 						@load="onIframeLoad"
 					/>
-					<slot name="overlay" :frame-el :frame-src />
+					<slot name="overlay" :frame-el :frame-src :zoom />
 					<EditingLayer
 						v-if="visualEditingEnabled && !overlayProvided"
 						:frame-el="frameEl"

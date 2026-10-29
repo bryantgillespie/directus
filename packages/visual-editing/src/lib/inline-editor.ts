@@ -4,7 +4,7 @@ import type { EditableElement } from './editable-element.ts';
 import { EditableStore, FIELD_READY_ATTRIBUTE } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
-import type { InlineEditData } from './types/index.ts';
+import type { InlineEditData, InlineInputData } from './types/index.ts';
 
 /**
  * Field editing inside the selected block (the first click selects the block). Plain text, as marked by
@@ -17,14 +17,20 @@ export class InlineEditor {
 	private static readonly EDIT_BUTTON_CLASS_NAME = 'directus-visual-editing-field-edit';
 
 	private static started = false;
+	private static readonly INPUT_THROTTLE_MS = 100;
+
 	private static onCommit: ((data: InlineEditData) => void) | null = null;
+	/** Live typing, so others editing the page see it as it happens */
+	private static onInput: ((data: InlineInputData) => void) | null = null;
+	private static inputTimer: ReturnType<typeof setTimeout> | null = null;
 	private static armed: EditableElement | null = null;
 	private static editing: { item: EditableElement; text: Text; original: string } | null = null;
 	private static editButton: HTMLButtonElement | null = null;
 	private static editTarget: EditableElement | null = null;
 
-	static start(onCommit: (data: InlineEditData) => void) {
+	static start(onCommit: (data: InlineEditData) => void, onInput?: (data: InlineInputData) => void) {
 		InlineEditor.onCommit = onCommit;
+		InlineEditor.onInput = onInput ?? null;
 		if (InlineEditor.started) return;
 		InlineEditor.started = true;
 
@@ -52,6 +58,10 @@ export class InlineEditor {
 	}
 
 	/** Saves the edit in progress, e.g. when the editor selects another block */
+	static get active() {
+		return !!InlineEditor.editing;
+	}
+
 	static commit() {
 		InlineEditor.end(true);
 	}
@@ -169,7 +179,9 @@ export class InlineEditor {
 		element.classList.add(InlineEditor.EDITING_CLASS_NAME);
 		element.addEventListener('keydown', InlineEditor.onKeyDown);
 		element.addEventListener('blur', InlineEditor.onBlur);
+		element.addEventListener('input', InlineEditor.onTyping);
 		element.focus();
+		InlineEditor.sendInput(item, text.nodeValue ?? '');
 
 		const range = InlineEditor.caretRangeAt(event.clientX, event.clientY);
 
@@ -212,6 +224,23 @@ export class InlineEditor {
 		}
 	};
 
+	private static onTyping = () => {
+		if (InlineEditor.inputTimer !== null) return;
+
+		InlineEditor.inputTimer = setTimeout(() => {
+			InlineEditor.inputTimer = null;
+			const editing = InlineEditor.editing;
+			if (editing) InlineEditor.sendInput(editing.item, editing.item.element.textContent ?? '');
+		}, InlineEditor.INPUT_THROTTLE_MS);
+	};
+
+	private static sendInput(item: EditableElement, value: string | null) {
+		const { collection, item: primaryKey, fields } = item.editConfig;
+		if (primaryKey === null || !fields?.[0]) return;
+
+		InlineEditor.onInput?.({ collection, item: primaryKey, field: fields[0], value: value?.trim() ?? null });
+	}
+
 	/** Switching windows blurs too, and shouldn't save half-typed text; the edit stays open instead */
 	private static onBlur = () => {
 		if (document.hasFocus()) InlineEditor.end(true);
@@ -239,15 +268,18 @@ export class InlineEditor {
 
 		element.removeEventListener('keydown', InlineEditor.onKeyDown);
 		element.removeEventListener('blur', InlineEditor.onBlur);
+		element.removeEventListener('input', InlineEditor.onTyping);
+		if (InlineEditor.inputTimer !== null) clearTimeout(InlineEditor.inputTimer);
+		InlineEditor.inputTimer = null;
 		element.removeAttribute('contenteditable');
 		element.classList.remove(InlineEditor.EDITING_CLASS_NAME);
 		element.replaceChildren(text);
 		text.nodeValue = save ? value : original;
 		window.getSelection()?.removeAllRanges();
 
-		if (!save) return;
-
-		InlineEditor.onCommit?.({ key: item.key, collection, item: primaryKey, field: fields![0]!, value });
+		// The commit goes first, so the editor knows to keep the live value up until it's saved
+		if (save) InlineEditor.onCommit?.({ key: item.key, collection, item: primaryKey, field: fields![0]!, value });
+		InlineEditor.sendInput(item, null);
 	}
 
 	private static addStyles() {

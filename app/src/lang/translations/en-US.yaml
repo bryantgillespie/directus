@@ -179,6 +179,8 @@ collab_collision: The item was changed while you were editing. Select which chan
 collab_disconnected: Collaborative Editing Disconnected
 collab_editing_field: Editing “{field}” field
 collab_currently_viewing: Currently viewing
+collab_viewing_published: Viewing the published page
+collab_viewing_draft: Viewing the draft
 you: you
 n_downloads: '{n} Downloads'
 downloads: Downloads

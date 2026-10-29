@@ -229,7 +229,17 @@ const {
 	discard: discardCollab,
 	focused,
 	connectionId,
-} = useCollab(collection, primaryKeyParam, currentVersion, item, edits, getItem);
+} = useCollab(collection, primaryKeyParam, currentVersion, item, edits, async (opts) => {
+	await getItem(opts);
+	// Someone else saved. Our own saves refresh the preview once they finish.
+	if (!saving.value) refreshLivePreview();
+});
+
+// Drawers for related items join their rooms in this draft, apart from the published items' rooms
+provide(
+	'collab-scope',
+	computed(() => (currentVersion.value && currentVersion.value.id !== '+' ? currentVersion.value.id : null)),
+);
 
 const validationErrors = computed(() => {
 	if (currentVersion.value === null) return itemValidationErrors.value;

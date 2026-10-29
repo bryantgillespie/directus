@@ -9,6 +9,7 @@ import { InlineEditor } from './lib/inline-editor.ts';
 import { ListStore } from './lib/list-store.ts';
 import { OverlayManager } from './lib/overlay-manager.ts';
 import { PageManager } from './lib/page-manager.ts';
+import { PresenceOverlay } from './lib/presence-overlay.ts';
 import type { CheckFieldAccessData, EditableElementOptions, EditConfig, ListConfig } from './lib/types/index.ts';
 
 export async function apply({
@@ -60,6 +61,7 @@ export async function apply({
 		syncLists(options);
 		registerElements(EditableElement.query(undefined), options, false);
 		BlockOverlay.removeDetached();
+		PresenceOverlay.render();
 		sendLists();
 	};
 
@@ -77,7 +79,10 @@ export async function apply({
 			onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
 		});
 
-		InlineEditor.start((data) => directusFrame.send('inlineEdit', data));
+		InlineEditor.start(
+			(data) => directusFrame.send('inlineEdit', data),
+			(data) => directusFrame.send('inlineInput', data),
+		);
 
 		ListStore.onRowClick((data) => {
 			BlockOverlay.select(data, false);
@@ -166,6 +171,7 @@ export function remove(): void {
 	PageManager.stop();
 	InlineEditor.stop();
 	BlockOverlay.stop();
+	PresenceOverlay.stop();
 	DraftRows.setListener(null);
 	DraftRows.clear();
 	EditableStore.removeItems();

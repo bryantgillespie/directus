@@ -3,17 +3,26 @@ import type { PrimaryKey } from '@directus/types';
 import { isEqual } from 'lodash-es';
 import { computed, ref, watch } from 'vue';
 import VButton from '@/components/v-button.vue';
+import VCardActions from '@/components/v-card-actions.vue';
+import VCardText from '@/components/v-card-text.vue';
+import VCardTitle from '@/components/v-card-title.vue';
+import VCard from '@/components/v-card.vue';
+import VDialog from '@/components/v-dialog.vue';
 import VForm from '@/components/v-form/v-form.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VNotice from '@/components/v-notice.vue';
+import { useCollab } from '@/composables/use-collab';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { unexpectedError } from '@/utils/unexpected-error';
+import ComparisonModal from '@/views/private/components/comparison/comparison-modal.vue';
 
 const {
 	collection,
 	primaryKey,
 	savedItem = null,
+	remoteSaves = 0,
+	scope = null,
 	hiddenFields = [],
 	read,
 	save,
@@ -26,6 +35,10 @@ const {
 	saving: boolean;
 	/** The last saved item; the form reloads only when it's this one */
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
+	/** Counts saves by others, after which the form reloads */
+	remoteSaves?: number;
+	/** The page's draft, so typing here shares a room with others on that draft, not the published block */
+	scope?: PrimaryKey | null;
 	read: () => Promise<Record<string, any>>;
 	save: (edits: Record<string, any>) => Promise<boolean>;
 }>();
@@ -52,13 +65,43 @@ const unavailable = ref(false);
 
 const icon = computed(() => collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
 const hasEdits = computed(() => Object.keys(edits.value).length > 0);
+/** Fields this user changed, as opposed to others' typing synced in */
+const localFields = new Set<string>();
 
-// Edits left behind when moving to another block are saved to the block they were made on
+// Same room as the item form, so this panel and a form open on the item share typing and field focus
+const {
+	collabContext,
+	discard: discardCollab,
+	users,
+	collabCollision,
+	update: updateCollab,
+	clearCollidingChanges,
+} = useCollab(
+	computed(() => collection),
+	computed(() => primaryKey),
+	ref(null),
+	item,
+	edits,
+	() => load(true),
+	undefined,
+	{
+		focusItem: ref(true),
+		quiet: true,
+		onDelete: () => (unavailable.value = true),
+		scope: computed(() => (scope ? String(scope) : null)),
+	},
+);
+
+// Your edits left behind when moving to another block are saved to the block they were made on.
+// Others' typing stays theirs to save.
 watch(
 	() => [collection, primaryKey, save] as const,
 	(_, previous) => {
-		const pending = edits.value;
+		if (previous && previous[0] === collection && String(previous[1]) === String(primaryKey)) return;
+
+		const pending = Object.fromEntries(Object.entries(edits.value).filter(([key]) => localFields.has(key)));
 		if (previous && Object.keys(pending).length > 0) previous[2](pending);
+		localFields.clear();
 		load();
 	},
 	{ immediate: true },
@@ -74,6 +117,11 @@ watch(
 	},
 );
 
+watch(
+	() => remoteSaves,
+	() => load(true),
+);
+
 async function load(keepEdits = false) {
 	loading.value = true;
 	unavailable.value = false;
@@ -81,6 +129,13 @@ async function load(keepEdits = false) {
 
 	try {
 		item.value = await read();
+
+		// Edits that are now the saved value, e.g. someone else's typing they saved, aren't edits anymore
+		if (keepEdits) {
+			edits.value = Object.fromEntries(
+				Object.entries(edits.value).filter(([key, value]) => !isEqual(value, item.value?.[key])),
+			);
+		}
 	} catch (error: any) {
 		// A missing or forbidden item is a state of the panel, not an error to interrupt with
 		const status = error?.response?.status;
@@ -91,8 +146,33 @@ async function load(keepEdits = false) {
 	}
 }
 
+function onEdit(next: Record<string, any>) {
+	for (const key of new Set([...Object.keys(next), ...Object.keys(edits.value)])) {
+		if (!isEqual(next[key], edits.value[key])) localFields.add(key);
+	}
+
+	edits.value = next;
+}
+
+const confirmDiscard = ref(false);
+
+/** Discarding clears everyone's unsaved edits on the item, so check first when others are on it */
 function discard() {
+	if (users.value.length > 1) confirmDiscard.value = true;
+	else discardConfirmed();
+}
+
+function discardConfirmed() {
+	confirmDiscard.value = false;
+	localFields.clear();
 	edits.value = {};
+	discardCollab();
+}
+
+/** Edits kept from the collision dialog are this user's to save */
+function keepCollidingEdits(changes: Record<string, any>) {
+	for (const key of Object.keys(changes)) localFields.add(key);
+	updateCollab(changes);
 }
 
 /** Typing during the save carries on: only values that are still what was sent count as saved */
@@ -121,12 +201,14 @@ async function onSave() {
 			<VForm
 				v-else
 				:key="`${collection}:${primaryKey}`"
-				v-model="edits"
+				:model-value="edits"
+				@update:model-value="onEdit"
 				:collection
 				:fields
 				:primary-key
 				:initial-values="item"
 				:loading
+				:collab-context="collabContext"
 			/>
 		</div>
 
@@ -134,6 +216,28 @@ async function onSave() {
 			<VButton secondary small :disabled="saving" @click="discard">{{ $t('discard_changes') }}</VButton>
 			<VButton small :loading="saving" @click="onSave">{{ $t('save') }}</VButton>
 		</div>
+
+		<ComparisonModal
+			:model-value="collabCollision !== undefined"
+			:collection
+			:primary-key
+			:current-collab="collabCollision"
+			:collab-context="collabContext"
+			mode="collab"
+			@confirm="keepCollidingEdits"
+			@cancel="clearCollidingChanges"
+		/>
+
+		<VDialog v-model="confirmDiscard" @esc="confirmDiscard = false">
+			<VCard>
+				<VCardTitle>{{ $t('discard_all_changes') }}</VCardTitle>
+				<VCardText>{{ $t('discard_changes_copy_collab') }}</VCardText>
+				<VCardActions>
+					<VButton secondary @click="discardConfirmed">{{ $t('discard_changes') }}</VButton>
+					<VButton @click="confirmDiscard = false">{{ $t('keep_editing') }}</VButton>
+				</VCardActions>
+			</VCard>
+		</VDialog>
 	</div>
 </template>
 

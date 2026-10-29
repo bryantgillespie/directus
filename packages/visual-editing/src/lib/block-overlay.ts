@@ -636,6 +636,11 @@ export class BlockOverlay {
 	 * outside the frame, and forwards its position here; null ends the drag. The landing spot goes back
 	 * through onPaletteTarget.
 	 */
+	/** A drag is in flight, which a re-render would pull its rows out from under */
+	static get dragging() {
+		return !!BlockOverlay.drag || !!BlockOverlay.palette;
+	}
+
 	static paletteDrag(data: PaletteDragData) {
 		if (!BlockOverlay.els) return;
 

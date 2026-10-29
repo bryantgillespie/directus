@@ -14,7 +14,7 @@ import type {
 } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
-import { isNil } from 'lodash-es';
+import { isNil, uniqBy } from 'lodash-es';
 import { computed, type ComputedRef, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
@@ -30,12 +30,14 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
+import BlockCollab from '@/modules/visual/components/block-collab.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import BlockPalette from '@/modules/visual/components/block-palette.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
+import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
@@ -48,6 +50,7 @@ import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
 import LivePreviewHeaderButton from '@/views/private/components/live-preview-header-button.vue';
 import LivePreview from '@/views/private/components/live-preview.vue';
+import CollabIndicatorHeader from '@/views/private/components/collab/CollabIndicatorHeader.vue';
 import ModuleBar from '@/views/private/components/module-bar.vue';
 import NotificationDialogs from '@/views/private/components/notification-dialogs.vue';
 import NotificationsGroup from '@/views/private/components/notifications-group.vue';
@@ -223,6 +226,88 @@ const fieldsTarget = computed(() => {
 	};
 });
 
+const panelItem = computed(() => (fieldsTarget.value ? `${fieldsTarget.value.collection}:${fieldsTarget.value.primaryKey}` : null));
+const remoteSaves = ref(0);
+
+const presence = useBlockPresence({
+	blocks,
+	panelItem,
+	sendPresence: (data) => editingLayer.value?.sendPresence(data),
+	sendPreview: (data) => editingLayer.value?.sendPreview(data),
+	refreshCanvas: () => {
+		const root = rootList.value;
+		if (root) editingLayer.value?.sendSaved({ key: root.key, collection: root.collection, item: root.item, payload: {} });
+		blocks.refreshAll();
+		remoteSaves.value++;
+	},
+});
+
+/** The page's draft, if it has one. Its blocks are edited apart from their published rooms. */
+const pageVersionId = ref<PrimaryKey | null>(null);
+/** The page's draft while the published page is open, so the editor can see who's in it */
+const draftVersionId = ref<PrimaryKey | null>(null);
+
+watch(
+	[rootList, selectedVersion, blocks.saving, remoteSaves],
+	async ([root, version]) => {
+		pageVersionId.value = root && version ? await getPageVersionId(root, version.key) : null;
+		draftVersionId.value =
+			root && !version ? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null) : null;
+	},
+	{ immediate: true },
+);
+
+/**
+ * An open draft that doesn't exist yet is created, so its typing has a room apart from the published page's
+ * from the start. Two editors can race to create it, so a failed create looks again.
+ */
+async function getPageVersionId(root: { collection: string; item: PrimaryKey }, key: string) {
+	try {
+		return (await blocks.getVersionId(root.collection, root.item, key, key === VERSION_KEY_DRAFT)) ?? null;
+	} catch {
+		return (await blocks.getVersionId(root.collection, root.item, key, false).catch(() => null)) ?? null;
+	}
+}
+
+/** The page in the mode not open here: published while in a draft, the draft (if any) while published */
+const otherPageRoom = computed(() => {
+	const root = rootList.value;
+	if (!root) return null;
+	if (pageVersionId.value) return { collection: root.collection, item: root.item, version: null, published: true };
+	if (draftVersionId.value) return { collection: root.collection, item: root.item, version: draftVersionId.value, published: false };
+	return null;
+});
+
+const pageState = ref<BlockRoomState | null>(null);
+const otherPageState = ref<BlockRoomState | null>(null);
+
+/** Everyone on the page in either mode. Both page rooms have everyone, since each editor joins both. */
+const headerUsers = computed(() =>
+	uniqBy([...presence.users.value, ...(pageState.value?.users ?? []), ...(otherPageState.value?.users ?? [])], 'connection'),
+);
+
+/**
+ * Someone in the other mode's page room but none of our block rooms is in the other mode. Editors here join
+ * both page rooms, but block rooms only for their own mode; the content module joins just its own page room.
+ */
+const headerStatuses = computed(() => {
+	if (!otherPageRoom.value || !presence.rooms.value.length) return {};
+
+	const status = otherPageRoom.value.published ? t('collab_viewing_published') : t('collab_viewing_draft');
+	const here = new Set(presence.users.value.map((user) => user.connection));
+
+	return Object.fromEntries(
+		(otherPageState.value?.users ?? [])
+			.filter((user) => !here.has(user.connection))
+			.map((user) => [user.connection, status]),
+	);
+});
+
+/** A published save changes what a draft shows, since the draft is built on it. Not the other way round. */
+function onOtherPageSaved() {
+	if (otherPageRoom.value?.published) presence.onSaved();
+}
+
 function onFieldsPreview(changes: Record<string, any>) {
 	const target = fieldsTarget.value;
 	if (!target) return;
@@ -357,6 +442,7 @@ function onCreated(edits: Record<string, any>) {
 
 function onSiteLists(lists: ListData[]) {
 	blocks.siteLists.value = lists;
+	presence.resend();
 
 	const pending = blocks.pendingSelect.value;
 	const pendingList = pending && lists.find((list) => list.key === pending.key);
@@ -727,6 +813,48 @@ function useVersionSelection() {
 			</template>
 
 			<template #append-url>
+				<CollabIndicatorHeader
+					v-if="headerUsers.length > 1"
+					:model-value="headerUsers"
+					:statuses="headerStatuses"
+				/>
+
+				<BlockCollab
+					v-if="rootList"
+					:key="`${rootList.collection}:${rootList.item}:${pageVersionId}`"
+					:collection="rootList.collection"
+					:item="rootList.item"
+					:version="pageVersionId"
+					:selected="false"
+					@state="pageState = $event"
+					@saved="presence.onSaved"
+					@vue:unmounted="pageState = null"
+				/>
+
+				<BlockCollab
+					v-if="otherPageRoom"
+					:key="`${otherPageRoom.collection}:${otherPageRoom.item}:${otherPageRoom.version}`"
+					:collection="otherPageRoom.collection"
+					:item="otherPageRoom.item"
+					:version="otherPageRoom.version"
+					:selected="false"
+					@state="otherPageState = $event"
+					@saved="onOtherPageSaved"
+					@vue:unmounted="otherPageState = null"
+				/>
+
+				<BlockCollab
+					v-for="room in presence.rooms.value"
+					:key="room.key"
+					:collection="room.collection"
+					:item="room.item"
+					:scope="pageVersionId"
+					:selected="room.selected"
+					@state="presence.onState(room.key, $event)"
+					@saved="presence.onSaved"
+					@vue:unmounted="presence.onRemove(room.key)"
+				/>
+
 				<VMenu v-if="isVersionSelectable" show-arrow :placement="'bottom'">
 					<template #activator="{ toggle }">
 						<VersionChip :version="selectedVersion" @click="toggle()" />
@@ -847,6 +975,8 @@ function useVersionSelection() {
 						:hidden-fields="fieldsTarget.hiddenFields"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
+						:remote-saves
+						:scope="pageVersionId"
 						:read="fieldsTarget.read"
 						:save="fieldsTarget.save"
 						@preview="onFieldsPreview"
@@ -855,11 +985,12 @@ function useVersionSelection() {
 				</div>
 			</template>
 
-			<template #overlay="{ frameEl, frameSrc }">
+			<template #overlay="{ frameEl, frameSrc, zoom }">
 				<EditingLayer
 					ref="editing-layer"
 					:frame-src
 					:frame-el
+					:zoom
 					:show-editable-elements
 					:version="selectedVersion"
 					:is-block-collection="blocks.isBlockCollection"
@@ -871,7 +1002,8 @@ function useVersionSelection() {
 					@move-row="onSiteMoveRow"
 					@remove-row="onSiteRemoveRow"
 					@duplicate-row="onSiteDuplicateRow"
-					@inline-edit="onSiteInlineEdit"
+					@inline-edit="(data) => presence.trackCommit(data, onSiteInlineEdit(data))"
+					@inline-input="presence.onInlineInput"
 					@palette-target="onPaletteTarget"
 					@switch-version="onSwitchVersion"
 				/>

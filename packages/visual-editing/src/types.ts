@@ -22,4 +22,9 @@ export type {
 	ListCapabilities,
 	ListCapabilitiesData,
 	DraftRowsData,
+	InlineInputData,
+	PresenceAvatar,
+	PresenceUser,
+	PresenceData,
+	PresenceMessage,
 } from './lib/types/directus.ts';

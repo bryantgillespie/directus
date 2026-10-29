@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import formatTitle from '@directus/format-title';
-import type { ClientID } from '@directus/types';
+import { type ClientID, ITEM_FOCUS } from '@directus/types';
 import { toArray } from '@directus/utils';
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -20,6 +20,8 @@ interface Props {
 	focuses?: Record<ClientID, string>;
 	/** Current user's connection ID */
 	currentConnection?: ClientID | null;
+	/** What someone not on a field is doing, by connection, in place of "Currently viewing" */
+	statuses?: Record<ClientID, string>;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -27,6 +29,7 @@ const props = withDefaults(defineProps<Props>(), {
 	modelValue: () => [],
 	focuses: () => ({}),
 	currentConnection: null,
+	statuses: () => ({}),
 });
 
 const { t } = useI18n();
@@ -39,7 +42,8 @@ const users = computed<CollabUserHeader[]>(() => {
 	return toArray(props.modelValue)
 		.map((user) => ({
 			...formatUserAvatar(user),
-			focusedField: props.focuses[user.connection] ?? null,
+			// Someone on the item as a whole (e.g. a block selected in the visual editor) isn't on a field
+			focusedField: props.focuses[user.connection] === ITEM_FOCUS ? null : (props.focuses[user.connection] ?? null),
 			isCurrentUser: user.id === currentUserId.value,
 		}))
 		.reverse();
@@ -83,7 +87,7 @@ function focusIntoView(cid: ClientID) {
 						{{
 							user.focusedField
 								? t('collab_editing_field', { field: formatTitle(user.focusedField) })
-								: t('collab_currently_viewing')
+								: (statuses[user.connection] ?? t('collab_currently_viewing'))
 						}}
 					</p>
 				</div>
@@ -127,7 +131,7 @@ function focusIntoView(cid: ClientID) {
 							{{
 								user.focusedField
 									? t('collab_editing_field', { field: formatTitle(user.focusedField) })
-									: t('collab_currently_viewing')
+									: (statuses[user.connection] ?? t('collab_currently_viewing'))
 							}}
 						</span>
 					</div>

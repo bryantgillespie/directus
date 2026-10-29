@@ -5,6 +5,8 @@ import { TYPE } from './type.js';
 
 export const COLLAB_BUS = 'collab';
 export const COLORS = ['purple', 'pink', 'blue', 'green', 'yellow', 'orange', 'red'] as const;
+/** Focus on the item as a whole rather than one of its fields, e.g. a block selected in the visual editor */
+export const ITEM_FOCUS = '$item';
 
 export const ACTION = {
 	CLIENT: {
@@ -43,6 +45,8 @@ export const ClientMessage = z.discriminatedUnion('action', [
 		collection: z.string(),
 		item: z.union([z.string(), z.number()]).nullable(),
 		version: z.string().nullable(),
+		/** A draft the item is edited in as part of another item, which gets the item its own room */
+		scope: z.string().nullable().optional(),
 		color: z.enum(COLORS).nullable().optional(),
 		initialChanges: z.record(z.string(), z.any()).optional(),
 	}),

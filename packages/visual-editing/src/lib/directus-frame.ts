@@ -5,6 +5,7 @@ import type { EditableElement } from './editable-element.ts';
 import { EditableStore } from './editable-store.ts';
 import { InlineEditor } from './inline-editor.ts';
 import { ListStore } from './list-store.ts';
+import { PresenceOverlay } from './presence-overlay.ts';
 import type {
 	ConfirmData,
 	DraftRowsData,
@@ -12,6 +13,7 @@ import type {
 	ListCapabilitiesData,
 	MoveRowData,
 	PaletteDragData,
+	PresenceMessage,
 	PreviewData,
 	ReceiveData,
 	RowLabelsData,
@@ -35,6 +37,9 @@ export class DirectusFrame {
 	private blocksEnabled = false;
 	private theme: VisualEditingTheme | null = null;
 	private messages: VisualEditingMessages | null = null;
+	/** Saves waiting on a drag or inline edit, the latest per list */
+	private heldSaves = new Map<string, unknown>();
+	private heldTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor() {
 		if (DirectusFrame.SINGLETON) return DirectusFrame.SINGLETON;
@@ -112,6 +117,7 @@ export class DirectusFrame {
 		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
 		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
 		if (action === 'paletteDrag') BlockOverlay.paletteDrag(data as PaletteDragData);
+		if (action === 'presence' && this.blocksEnabled) PresenceOverlay.set(data as PresenceMessage);
 	}
 
 	receiveConfirm() {
@@ -152,6 +158,13 @@ export class DirectusFrame {
 	}
 
 	private receiveSaved(data: unknown) {
+		// A refresh mid-drag or mid-edit would pull the page out from under it, so it waits for either to end
+		if (BlockOverlay.dragging || InlineEditor.active) {
+			this.heldSaves.set((data as SavedData)?.key ?? '', data);
+			this.heldTimer ??= setInterval(() => this.flushHeldSaves(), 200);
+			return;
+		}
+
 		const { key = '', collection = '', item = null, payload = {} } = data as SavedData;
 
 		EditableStore.clearPreview(collection, item);
@@ -164,6 +177,17 @@ export class DirectusFrame {
 		}
 
 		window.location.reload();
+	}
+
+	private flushHeldSaves() {
+		if (BlockOverlay.dragging || InlineEditor.active) return;
+
+		if (this.heldTimer) clearInterval(this.heldTimer);
+		this.heldTimer = null;
+
+		const saves = [...this.heldSaves.values()];
+		this.heldSaves.clear();
+		saves.forEach((data) => this.receiveSaved(data));
 	}
 
 	private receiveHighlightElement(data: unknown) {

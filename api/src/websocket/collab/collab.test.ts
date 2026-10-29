@@ -182,7 +182,7 @@ describe('CollabHandler', () => {
 			await handler.onJoin(mockClient, { action: 'join', collection: 'settings' } as any);
 
 			expect(validateItemAccess).toHaveBeenCalled();
-			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('settings', undefined, null, undefined);
+			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('settings', undefined, null, undefined, null);
 			expect(mockRoom.join).toHaveBeenCalledWith(mockClient, undefined);
 		});
 
@@ -200,7 +200,7 @@ describe('CollabHandler', () => {
 				expect.anything(),
 			);
 
-			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('articles', 1, 'v1', undefined);
+			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('articles', 1, 'v1', undefined, null);
 		});
 
 		test('propagates color to room.join', async () => {

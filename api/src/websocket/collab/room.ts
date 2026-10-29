@@ -8,6 +8,7 @@ import {
 	type Color,
 	COLORS,
 	type Item,
+	ITEM_FOCUS,
 	type PrimaryKey,
 	type ServerError,
 	type WebSocketClient,
@@ -40,12 +41,18 @@ export class RoomManager {
 	/**
 	 * Create a new collaborative editing room or return an existing one matching collection, item and version.
 	 */
-	async createRoom(collection: string, item: PrimaryKey | null, version: string | null, initialChanges?: Item) {
+	async createRoom(
+		collection: string,
+		item: PrimaryKey | null,
+		version: string | null,
+		initialChanges?: Item,
+		scope: string | null = null,
+	) {
 		// Deterministic UID ensures clients on same resource join same room
-		const uid = getRoomHash(collection, item, version);
+		const uid = getRoomHash(collection, item, version, scope);
 
 		if (!(uid in this.rooms)) {
-			const room = new Room(uid, collection, item, version, initialChanges, this.messenger);
+			const room = new Room(uid, collection, item, version, initialChanges, this.messenger, scope);
 			this.rooms[uid] = room;
 			await room.ensureInitialized();
 			await this.messenger.registerRoom(uid);
@@ -89,8 +96,9 @@ export class RoomManager {
 				const item = await store.get('item');
 				const version = await store.get('version');
 				const changes = await store.get('changes');
+				const scope = (await store.has('scope')) ? await store.get('scope') : null;
 
-				const room = new Room(uid, collection, item, version, changes, this.messenger);
+				const room = new Room(uid, collection, item, version, changes, this.messenger, scope);
 				this.rooms[uid] = room;
 
 				return room;
@@ -170,6 +178,7 @@ type RoomData = {
 	collection: string;
 	item: PrimaryKey | null;
 	version: string | null;
+	scope: string | null;
 	changes: Item;
 	clients: RoomClient[];
 	focuses: Record<ClientID, string>;
@@ -189,6 +198,8 @@ export class Room {
 	collection: string;
 	item: PrimaryKey | null;
 	version: string | null;
+	/** The draft the item is being edited in as part of another item, a page's version for its blocks */
+	scope: string | null;
 	initialChanges: Item | undefined;
 	messenger: Messenger;
 	store;
@@ -202,17 +213,21 @@ export class Room {
 		version: string | null,
 		initialChanges?: Item,
 		messenger: Messenger = new Messenger(),
+		scope: string | null = null,
 	) {
 		this.uid = uid;
 		this.collection = collection;
 		this.item = item;
 		this.version = version;
+		this.scope = scope;
 		this.initialChanges = initialChanges;
 		this.messenger = messenger;
 		this.store = useStore<RoomData>(uid, roomDefaults);
 
 		this.onUpdateHandler = async (meta) => {
 			const { keys } = meta as { keys: PrimaryKey[] };
+
+			if (this.scope && meta['collection'] === 'directus_versions') return this.onScopeSave();
 
 			const target = this.version ?? this.item;
 
@@ -315,10 +330,28 @@ export class Room {
 			await store.set('collection', this.collection);
 			await store.set('item', this.item);
 			await store.set('version', this.version);
+			await store.set('scope', this.scope);
 			await store.set('changes', this.initialChanges ?? {});
 			await store.set('clients', []);
 			await store.set('focuses', {});
 		});
+	}
+
+	/**
+	 * The draft the item is edited in was saved. Its changes there can't be compared with the item, so clear
+	 * the ones nobody is still typing in.
+	 */
+	async onScopeSave() {
+		const clients = await this.store(async (store) => {
+			const focused = new Set(Object.values(await store.get('focuses')));
+			const changes = await store.get('changes');
+			await store.set('changes', Object.fromEntries(Object.entries(changes).filter(([key]) => focused.has(key))));
+			return await store.get('clients');
+		});
+
+		for (const client of clients) {
+			this.send(client.uid, { action: ACTION.SERVER.SAVE });
+		}
 	}
 
 	getDisplayName() {
@@ -615,7 +648,8 @@ export class Room {
 
 			const currentFocuser = Object.entries(focuses).find(([_, f]) => f === field)?.[0];
 
-			if (currentFocuser && currentFocuser !== sender.uid) {
+			// Any number of people can be on the item as a whole
+			if (currentFocuser && currentFocuser !== sender.uid && field !== ITEM_FOCUS) {
 				return { success: false };
 			}
 
@@ -637,7 +671,12 @@ export class Room {
 				knex,
 			});
 
-			if (result.focusedField && allowedFields !== null && !isFieldAllowed(allowedFields, result.focusedField))
+			if (
+				result.focusedField &&
+				result.focusedField !== ITEM_FOCUS &&
+				allowedFields !== null &&
+				!isFieldAllowed(allowedFields, result.focusedField)
+			)
 				continue;
 
 			this.send(client.uid, {
@@ -736,6 +775,12 @@ export class Room {
 	}
 }
 
-export function getRoomHash(collection: string, item: PrimaryKey | null, version: string | null) {
-	return createHash('sha256').update([collection, item, version].join('-')).digest('hex');
+export function getRoomHash(
+	collection: string,
+	item: PrimaryKey | null,
+	version: string | null,
+	scope: string | null = null,
+) {
+	const parts = scope ? [collection, item, version, scope] : [collection, item, version];
+	return createHash('sha256').update(parts.join('-')).digest('hex');
 }
