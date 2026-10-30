@@ -73,6 +73,8 @@ export function useBlockLists({
 	let queue: Promise<unknown> = Promise.resolve();
 	/** Version ids by item and key; null when the item has no such version yet */
 	const versionIds = new Map<string, PrimaryKey | null>();
+	/** Version lookups in flight, shared by everyone asking at once */
+	const versionLookups = new Map<string, Promise<PrimaryKey | null>>();
 	/** Rows with a duplicate in flight, so a double click makes one copy */
 	const duplicating = new Set<string>();
 	/** The last item whose fields were saved, so a fields panel showing it knows to reload */
@@ -91,7 +93,8 @@ export function useBlockLists({
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
-	watch(lists, refreshDraft);
+	// A re-render of the same page keeps the drafts read for it; saves and remote saves clear them
+	watch(lists, (next, previous) => refreshDraft(rootKey(next) !== rootKey(previous)));
 
 	return {
 		siteLists: lists,
@@ -120,6 +123,7 @@ export function useBlockLists({
 		updateRow,
 		updateItem,
 		getVersionId,
+		forgetVersions,
 		refreshAll,
 	};
 
@@ -206,15 +210,28 @@ export function useBlockLists({
 	 * Also run after every save: the site doesn't count a new draft block until it gets its id from here,
 	 * so its lists don't change and wouldn't trigger this.
 	 */
-	async function refreshDraft() {
-		drafts.clear();
+	async function refreshDraft(clearDrafts = true) {
+		if (clearDrafts) drafts.clear();
 		await fetchDraftRows();
 		fetchRowInfo();
 	}
 
-	/** After someone else saves: their changes can be to any row, the draft, its labels, or which drafts exist */
-	function refreshAll() {
+	/** A draft was deleted or published elsewhere, so the ids known for it may be gone */
+	function forgetVersions() {
 		versionIds.clear();
+	}
+
+	function rootKey(siteLists: ListData[] | undefined) {
+		const root = siteLists?.find((list) => !list.parent);
+		return root ? `${root.collection}:${root.item}` : null;
+	}
+
+	/**
+	 * After someone else saves: their changes can be to any row, the draft, or its labels, and a draft may
+	 * now exist. A known draft keeps its id; one deleted elsewhere is forgotten when reading it fails.
+	 */
+	function refreshAll() {
+		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
 		for (const list of lists.value) {
 			for (const row of getRows(list)) staleRows.add(rowKey(list, row));
@@ -452,7 +469,11 @@ export function useBlockLists({
 			);
 
 			drafts.set(cacheKey, read);
-			read.catch(() => drafts.delete(cacheKey));
+
+			read.catch(() => {
+				drafts.delete(cacheKey);
+				versionIds.delete(cacheKey);
+			});
 		}
 
 		return drafts.get(cacheKey)!;
@@ -936,19 +957,28 @@ export function useBlockLists({
 		const cached = versionIds.get(cacheKey);
 		if (cached != null || (cached === null && !create)) return cached;
 
-		const {
-			data: { data: existing },
-		} = await api.get('/versions', {
-			params: {
-				filter: { collection: { _eq: collection }, item: { _eq: String(item) }, key: { _eq: key } },
-				limit: 1,
-				fields: ['id'],
-			},
-		});
+		let lookup = versionLookups.get(cacheKey);
 
-		if (existing.length) {
-			versionIds.set(cacheKey, existing[0].id);
-			return existing[0].id as PrimaryKey;
+		if (!lookup) {
+			lookup = api
+				.get('/versions', {
+					params: {
+						filter: { collection: { _eq: collection }, item: { _eq: String(item) }, key: { _eq: key } },
+						limit: 1,
+						fields: ['id'],
+					},
+				})
+				.then(({ data: { data } }) => (data[0]?.id as PrimaryKey | undefined) ?? null)
+				.finally(() => versionLookups.delete(cacheKey));
+
+			versionLookups.set(cacheKey, lookup);
+		}
+
+		const existing = await lookup;
+
+		if (existing != null) {
+			versionIds.set(cacheKey, existing);
+			return existing;
 		}
 
 		if (!create) {

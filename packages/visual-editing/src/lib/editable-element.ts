@@ -18,8 +18,8 @@ export class EditableElement {
 	readonly key: string; // A unique key to identify editable elements – not to be confused with the primary key
 	readonly editConfig: EditConfigStrict;
 
-	rectObserver?: { observe(): void; unobserve(): void };
-	overlayElement?: OverlayElement;
+	rectObserver?: { observe(): void; unobserve(): void } | undefined;
+	overlayElement?: OverlayElement | undefined;
 
 	rect?: DOMRect;
 	/** Inside a block row, which has no field overlay */
@@ -33,8 +33,8 @@ export class EditableElement {
 	/** Text shown before a preview replaced it, so a cancelled edit can restore it */
 	private previewOriginal: string | null = null;
 
-	private boundMouseenter?: (e: MouseEvent) => void;
-	private boundMouseleave?: (e: MouseEvent) => void;
+	private boundMouseenter?: ((e: MouseEvent) => void) | undefined;
+	private boundMouseleave?: ((e: MouseEvent) => void) | undefined;
 
 	constructor(element: HTMLElement) {
 		this.element = element;
@@ -174,11 +174,28 @@ export class EditableElement {
 		if (!this.boundMouseenter) return;
 		this.element.removeEventListener('mouseenter', this.boundMouseenter);
 		this.element.removeEventListener('mouseleave', this.boundMouseleave!);
+		this.boundMouseenter = undefined;
+		this.boundMouseleave = undefined;
 	}
 
-	/** Gives a field the classic overlay once its block turns out to have no block chrome */
+	/**
+	 * Matches the overlay to whether the field's block has block chrome, which can change once the editor's
+	 * capabilities arrive, e.g. after the site navigates and a field activated before them
+	 */
 	refreshInRow() {
-		if (!this.activated || !this.inRow || ListStore.rowElementFromTarget(this.element)) return;
+		if (!this.activated) return;
+
+		const inRow = new DirectusFrame().isBlocksEnabled() && !!ListStore.rowElementFromTarget(this.element);
+		if (inRow === this.inRow) return;
+
+		if (inRow) {
+			this.rectObserver?.unobserve();
+			this.rectObserver = undefined;
+			this.overlayElement?.remove();
+			this.overlayElement = undefined;
+			this.removeHoverListener();
+		}
+
 		this.activated = false;
 		this.activate();
 	}

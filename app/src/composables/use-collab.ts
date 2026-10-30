@@ -1,5 +1,5 @@
 import { ErrorCode } from '@directus/errors';
-import { readUser, readUsers, realtime, RemoveEventHandler, WebSocketClient } from '@directus/sdk';
+import { readUsers, realtime, RemoveEventHandler, WebSocketClient } from '@directus/sdk';
 import {
 	ACTION,
 	Avatar,
@@ -46,6 +46,40 @@ type MessageHandlerMap = {
 };
 
 const SESSION_COLOR_KEY = 'collab-color';
+
+/** Users by id, shared by every room so a page with a room per block asks for each user once. Cleared on reconnect. */
+const userInfos = new Map<string, Promise<CollabUserInfo | undefined>>();
+
+function readUserInfos(ids: string[]): Promise<(CollabUserInfo | undefined)[]> {
+	const missing = [...new Set(ids)].filter((id) => !userInfos.has(id));
+
+	if (missing.length) {
+		const request = sdk
+			.request(
+				readUsers({
+					filter: { id: { _in: missing } },
+					fields: ['id', 'first_name', 'last_name', { avatar: ['id', 'modified_on'] }],
+				}),
+			)
+			.then((infos) => infos as CollabUserInfo[]);
+
+		for (const id of missing) {
+			userInfos.set(
+				id,
+				request.then(
+					(infos) => infos.find((info) => info.id === id),
+					() => {
+						// A failed read is asked for again next time
+						userInfos.delete(id);
+						return undefined;
+					},
+				),
+			);
+		}
+	}
+
+	return Promise.all(ids.map((id) => userInfos.get(id)!));
+}
 
 const sdk: SdkClient & WebSocketClient<unknown> = baseSDK.with(
 	realtime({
@@ -208,6 +242,8 @@ export function useCollab(
 
 	eventHandlers.push(
 		sdk.onWebSocket('open', () => {
+			// Names and avatars may have changed while disconnected
+			userInfos.clear();
 			connected.value = true;
 		}),
 	);
@@ -278,7 +314,8 @@ export function useCollab(
 				message.action === ACTION.SERVER.INIT &&
 				message.collection === collection.value &&
 				((!item.value && !message.item) || message.item == item.value) &&
-				((!version.value && !message.version) || message.version === version.value?.id)
+				((!version.value && !message.version) || message.version === version.value?.id) &&
+				(message.scope ?? null) === (options.scope?.value ?? null)
 			) {
 				receiveInit(message);
 				return;
@@ -350,20 +387,11 @@ export function useCollab(
 		}
 
 		if (message.users.length > 0) {
-			const usersInfo = await sdk.request(
-				readUsers({
-					filter: {
-						id: {
-							_in: Array.from(new Set(message.users.map((user) => user.user))),
-						},
-					},
-					fields: ['id', 'first_name', 'last_name', { avatar: ['id', 'modified_on'] }],
-				}),
-			);
+			const usersInfo = await readUserInfos(message.users.map((user) => user.user));
 
 			users.value = message.users
-				.map(({ user, color, connection }) => {
-					const info = usersInfo.find((u) => u.id === user);
+				.map(({ color, connection }, index) => {
+					const info = usersInfo[index];
 
 					if (message.connection === connection) {
 						sessionStorage.setItem(SESSION_COLOR_KEY, color);
@@ -465,15 +493,7 @@ export function useCollab(
 	async function receiveJoin(message: JoinMessage) {
 		const existingInfo = users.value.find((user) => user.id === message.user);
 
-		const user = existingInfo
-			? existingInfo
-			: await sdk
-					.request(
-						readUser(message.user, {
-							fields: ['id', 'first_name', 'last_name', { avatar: ['id', 'modified_on'] }],
-						}),
-					)
-					.catch(() => ({}));
+		const user = existingInfo ?? (await readUserInfos([message.user]))[0] ?? {};
 
 		users.value = [...users.value, { ...user, id: message.user, color: message.color, connection: message.connection }];
 	}

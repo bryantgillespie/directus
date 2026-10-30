@@ -55,7 +55,10 @@ describe('DirectusFrame', () => {
 			expect(result).toBe(true);
 			expect(postMessageSpy).toHaveBeenCalledOnce();
 
-			expect(postMessageSpy).toHaveBeenCalledWith({ action: 'connect', data: undefined }, ORIGIN);
+			expect(postMessageSpy).toHaveBeenCalledWith(
+				{ action: 'connect', data: { pageLoad: expect.any(String) } },
+				ORIGIN,
+			);
 		});
 	});
 

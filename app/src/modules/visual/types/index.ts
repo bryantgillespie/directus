@@ -16,7 +16,7 @@ export type NavigationData = { url: string; title: string };
 export type EditData = { key: string; editConfig: EditConfig; rect: DOMRect };
 
 export type ReceiveData =
-	| { action: 'connect'; data: null }
+	| { action: 'connect'; data: { pageLoad?: string } | null }
 	| { action: 'edit'; data: EditData }
 	| { action: 'navigation'; data: NavigationData }
 	| { action: 'addToContext'; data: AddToContextData }

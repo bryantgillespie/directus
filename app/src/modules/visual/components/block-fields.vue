@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { PrimaryKey } from '@directus/types';
 import { isEqual } from 'lodash-es';
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import VButton from '@/components/v-button.vue';
 import VCardActions from '@/components/v-card-actions.vue';
 import VCardText from '@/components/v-card-text.vue';
@@ -12,6 +12,7 @@ import VForm from '@/components/v-form/v-form.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VNotice from '@/components/v-notice.vue';
 import { useCollab } from '@/composables/use-collab';
+import { ECHO_DELAY } from '@/modules/visual/composables/use-block-presence';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -21,7 +22,7 @@ const {
 	collection,
 	primaryKey,
 	savedItem = null,
-	remoteSaves = 0,
+	saving,
 	scope = null,
 	hiddenFields = [],
 	read,
@@ -35,8 +36,6 @@ const {
 	saving: boolean;
 	/** The last saved item; the form reloads only when it's this one */
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
-	/** Counts saves by others, after which the form reloads */
-	remoteSaves?: number;
 	/** The page's draft, so typing here shares a room with others on that draft, not the published block */
 	scope?: PrimaryKey | null;
 	read: () => Promise<Record<string, any>>;
@@ -82,7 +81,7 @@ const {
 	ref(null),
 	item,
 	edits,
-	() => load(true),
+	onRemoteSave,
 	undefined,
 	{
 		focusItem: ref(true),
@@ -117,10 +116,28 @@ watch(
 	},
 );
 
+let ownSaveEnd = 0;
+let echoTimer: ReturnType<typeof setTimeout> | undefined;
+
 watch(
-	() => remoteSaves,
-	() => load(true),
+	() => saving,
+	(now, was) => {
+		if (was && !now) ownSaveEnd = Date.now();
+	},
 );
+
+onBeforeUnmount(() => clearTimeout(echoTimer));
+
+/** Someone saved. Our own save already reloaded the form, so its echo waits a moment in case others follow. */
+function onRemoteSave() {
+	clearTimeout(echoTimer);
+
+	const wait = ownSaveEnd + ECHO_DELAY - Date.now();
+	if (wait <= 0) return load(true);
+
+	echoTimer = setTimeout(() => load(true), wait);
+	return Promise.resolve();
+}
 
 async function load(keepEdits = false) {
 	loading.value = true;

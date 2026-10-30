@@ -48,9 +48,9 @@ import { usePermissionsStore } from '@/stores/permissions';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
+import CollabIndicatorHeader from '@/views/private/components/collab/CollabIndicatorHeader.vue';
 import LivePreviewHeaderButton from '@/views/private/components/live-preview-header-button.vue';
 import LivePreview from '@/views/private/components/live-preview.vue';
-import CollabIndicatorHeader from '@/views/private/components/collab/CollabIndicatorHeader.vue';
 import ModuleBar from '@/views/private/components/module-bar.vue';
 import NotificationDialogs from '@/views/private/components/notification-dialogs.vue';
 import NotificationsGroup from '@/views/private/components/notifications-group.vue';
@@ -251,6 +251,7 @@ watch(
 	[rootList, selectedVersion, blocks.saving, remoteSaves],
 	async ([root, version]) => {
 		pageVersionId.value = root && version ? await getPageVersionId(root, version.key) : null;
+
 		draftVersionId.value =
 			root && !version ? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null) : null;
 	},
@@ -442,7 +443,6 @@ function onCreated(edits: Record<string, any>) {
 
 function onSiteLists(lists: ListData[]) {
 	blocks.siteLists.value = lists;
-	presence.resend();
 
 	const pending = blocks.pendingSelect.value;
 	const pendingList = pending && lists.find((list) => list.key === pending.key);
@@ -464,7 +464,7 @@ function onSiteSelectRow(data: SelectRowData) {
 	blocks.selected.value = data;
 }
 
-// Sent on every lists message too, since a reloaded site starts without them
+// Unchanged ones aren't sent again (see the editing layer); a reloaded site gets them with its first lists
 watch([blocks.siteLists, blocks.rowInfo, isMobile, blocks.draftRows], ([, info]) => {
 	const labels: RowLabelsData = {};
 
@@ -828,6 +828,7 @@ function useVersionSelection() {
 					:selected="false"
 					@state="pageState = $event"
 					@saved="presence.onSaved"
+					@deleted="blocks.forgetVersions"
 					@vue:unmounted="pageState = null"
 				/>
 
@@ -975,7 +976,6 @@ function useVersionSelection() {
 						:hidden-fields="fieldsTarget.hiddenFields"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
-						:remote-saves
 						:scope="pageVersionId"
 						:read="fieldsTarget.read"
 						:save="fieldsTarget.save"
@@ -1004,6 +1004,7 @@ function useVersionSelection() {
 					@duplicate-row="onSiteDuplicateRow"
 					@inline-edit="(data) => presence.trackCommit(data, onSiteInlineEdit(data))"
 					@inline-input="presence.onInlineInput"
+					@site-load="presence.resendPreviews"
 					@palette-target="onPaletteTarget"
 					@switch-version="onSwitchVersion"
 				/>

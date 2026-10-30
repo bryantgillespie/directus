@@ -21,6 +21,8 @@ export class DraftRows {
 	}
 
 	static set(data: DraftRowsData | null) {
+		// Sent again whenever the editor's lists change; an unchanged one would only resync the page
+		if (JSON.stringify(data ?? {}) === JSON.stringify(DraftRows.data)) return;
 		DraftRows.data = data ?? {};
 		DraftRows.onChange?.();
 	}

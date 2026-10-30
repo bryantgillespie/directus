@@ -126,6 +126,8 @@ export type BaseServerMessage =
 			collection: string;
 			item: PrimaryKey | null;
 			version: string | null;
+			/** The draft a scoped room's item is edited in; older servers leave it out */
+			scope?: string | null;
 			changes: Item;
 			connection: ClientID;
 			focuses: Record<ClientID, string>;

@@ -124,6 +124,8 @@ vi.mock('vue', async () => {
 async function emitWebSocketMessage(message: any) {
 	const handlers = mockWebSocketHandlers['message'] ? [...mockWebSocketHandlers['message']] : [];
 	for (const handler of handlers) await handler(message);
+	// Handlers don't await their user reads, which go through a shared cache
+	for (let i = 0; i < 10; i++) await Promise.resolve();
 }
 
 async function emitWebSocketOpen() {
@@ -530,7 +532,7 @@ describe('useCollab', () => {
 			focuses: {},
 		});
 
-		mockSDK.request.mockResolvedValueOnce({ id: 'user-2', first_name: 'Jane', last_name: 'Smith' });
+		mockSDK.request.mockResolvedValueOnce([{ id: 'user-2', first_name: 'Jane', last_name: 'Smith' }]);
 
 		await emitWebSocketMessage({
 			type: 'collab',

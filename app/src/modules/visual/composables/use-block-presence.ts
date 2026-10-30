@@ -1,8 +1,8 @@
 import type { ClientID } from '@directus/types';
 import { ITEM_FOCUS } from '@directus/types';
 import type { InlineInputData, PresenceData, PresenceUser } from '@directus/visual-editing/types';
-import { debounce, uniqBy } from 'lodash-es';
-import { computed, type ComputedRef, reactive, shallowRef, watch } from 'vue';
+import { debounce, type DebouncedFunc, isEqual, uniqBy } from 'lodash-es';
+import { computed, type ComputedRef, onBeforeUnmount, reactive, shallowRef, watch } from 'vue';
 import api from '@/api';
 import type { CollabContext, CollabUser } from '@/composables/use-collab';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
@@ -25,7 +25,7 @@ const CLEAR_DELAY = 250;
  * How long after our own save its echo waits. The site already refreshed for it, and a second render now
  * would compete with everyone else's refresh for the site's request budget.
  */
-const ECHO_DELAY = 1500;
+export const ECHO_DELAY = 1500;
 
 /**
  * Collaboration in the visual editor, on top of the collab rooms the item form uses. Each block on the
@@ -130,6 +130,7 @@ export function useBlockPresence({
 	watch(presence, (data) => sendPresence(data), { deep: true });
 
 	let ownSaveEnd = 0;
+	let echoTimer: ReturnType<typeof setTimeout> | undefined;
 
 	watch(blocks.saving, (saving, wasSaving) => {
 		if (wasSaving && !saving) ownSaveEnd = Date.now();
@@ -137,16 +138,31 @@ export function useBlockPresence({
 
 	// Waits out our own saves and any outline drag (Sortable marks the dragged row), so neither gets the
 	// lists swapped out from under it. The site holds it during its own drags and inline edits.
-	const refresh: () => void = debounce(() => {
+	const refresh: DebouncedFunc<() => void> = debounce(() => {
 		if (blocks.saving.value || document.querySelector('.sortable-chosen')) return refresh();
 
 		const echoWait = ownSaveEnd + ECHO_DELAY - Date.now();
-		if (echoWait > 0) return void setTimeout(refresh, echoWait);
+		if (echoWait > 0) return void (echoTimer = setTimeout(refresh, echoWait));
 
 		refreshCanvas();
 	}, 100);
 
-	return { rooms, users, onState, onRemove, onSaved: refresh, onInlineInput, trackCommit, resend };
+	// A save landing as the editor closes shouldn't refresh lists that are gone
+	onBeforeUnmount(() => {
+		refresh.cancel();
+		clearTimeout(echoTimer);
+	});
+
+	return { rooms, users, onState, onRemove, onSaved: refresh, onInlineInput, trackCommit, resendPreviews };
+
+	/** A freshly loaded site shows saved values, so others' unsaved typing goes to it again */
+	function resendPreviews() {
+		for (const [key, state] of Object.entries(states.value)) {
+			if (key === panelItem.value || !Object.keys(state.edits).length) continue;
+			const [collection, item] = splitKey(key);
+			sendPreview({ collection, item, changes: state.edits });
+		}
+	}
 
 	function onState(key: string, state: BlockRoomState) {
 		const previous = states.value[key];
@@ -155,7 +171,7 @@ export function useBlockPresence({
 		const [collection, item] = splitKey(key);
 
 		// Others' unsaved typing, shown on the canvas. The panel previews its own item, theirs included.
-		if (key !== panelItem.value && (previous || Object.keys(state.edits).length)) {
+		if (key !== panelItem.value && !isEqual(previous?.edits ?? {}, state.edits)) {
 			sendPreview({ collection, item, changes: state.edits });
 		}
 	}
@@ -205,10 +221,6 @@ export function useBlockPresence({
 		return null;
 	}
 
-	/** After the site reloads, it needs presence again */
-	function resend() {
-		sendPresence(presence.value);
-	}
 }
 
 function roomKey(collection: string, item: string | number) {

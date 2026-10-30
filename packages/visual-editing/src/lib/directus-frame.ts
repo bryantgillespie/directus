@@ -76,9 +76,12 @@ export class DirectusFrame {
 		}
 	}
 
+	/** Tells the editor which page load this is; sites call apply() on every render, and each one connects */
+	private static readonly PAGE_LOAD = crypto.randomUUID();
+
 	connect(origin: string) {
 		this.origin = origin;
-		return this.send('connect');
+		return this.send('connect', { pageLoad: DirectusFrame.PAGE_LOAD });
 	}
 
 	receive(event: MessageEvent) {

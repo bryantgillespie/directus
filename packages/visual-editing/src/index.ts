@@ -69,6 +69,8 @@ export async function apply({
 		DraftRows.setListener(resync);
 		syncLists(options);
 		registerElements(EditableElement.query(undefined), options, false);
+		// Presence can arrive with the editor's confirm, before there were lists to show it on
+		PresenceOverlay.render();
 		sendLists();
 
 		BlockOverlay.start({

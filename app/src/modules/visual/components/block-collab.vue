@@ -22,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
 	state: [state: BlockRoomState];
 	saved: [];
+	deleted: [];
 }>();
 
 const initialValues = ref<Record<string, any> | null>(null);
@@ -34,14 +35,18 @@ const { users, focused, connectionId, collabContext } = useCollab(
 	initialValues,
 	edits,
 	async () => {
-		edits.value = {};
+		// Every block room in a draft hears each save to it; most have nothing to clear
+		if (Object.keys(edits.value).length) edits.value = {};
 		emit('saved');
 	},
 	undefined,
 	{
 		focusItem: toRef(props, 'selected'),
 		// A block deleted elsewhere just drops out of the page on the next refresh
-		onDelete: () => emit('saved'),
+		onDelete: () => {
+			emit('deleted');
+			emit('saved');
+		},
 		quiet: true,
 		scope: computed(() => (props.scope ? String(props.scope) : null)),
 	},

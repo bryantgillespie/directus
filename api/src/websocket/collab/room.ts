@@ -461,6 +461,7 @@ export class Room {
 			collection: this.collection,
 			item: this.item,
 			version: this.version,
+			scope: this.scope,
 			changes: (await sanitizePayload(changes as Record<string, unknown>, this.collection, {
 				accountability: client.accountability,
 				schema,
@@ -743,6 +744,7 @@ export class Room {
 			await store.delete('collection');
 			await store.delete('item');
 			await store.delete('version');
+			await store.delete('scope');
 			await store.delete('changes');
 			await store.delete('clients');
 			await store.delete('focuses');

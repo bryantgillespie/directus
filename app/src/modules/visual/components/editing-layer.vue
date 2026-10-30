@@ -8,16 +8,16 @@ import type {
 	AddToContextData,
 	CheckFieldAccessData,
 	DraftRowsData,
-	InlineInputData,
-	PresenceData,
-	PresenceMessage,
 	EditConfig,
 	HighlightElementData,
 	InlineEditData,
+	InlineInputData,
 	ListCapabilitiesData,
 	ListData,
 	MoveRowData,
 	PaletteTargetData,
+	PresenceData,
+	PresenceMessage,
 	PreviewData,
 	RowLabelsData,
 	RowRef,
@@ -74,6 +74,8 @@ const {
 }>();
 
 const emit = defineEmits<{
+	/** The site loaded a page and registered its elements; it starts without anything sent to the one before */
+	siteLoad: [];
 	navigation: [data: NavigationData];
 	lists: [data: ListData[]];
 	selectRow: [data: SelectRowData];
@@ -175,9 +177,17 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		const { action = null, data = null }: ReceiveData = event.data;
 
 		if (action === 'connect') {
+			// A new page starts without the state sent to the last one. Older sites don't say, so start over.
+			const pageLoad = (data as { pageLoad?: string } | null)?.pageLoad ?? null;
+			const newPage = !pageLoad || pageLoad !== sitePageLoad;
+			if (newPage) sentState.clear();
+			sitePageLoad = pageLoad;
+
 			sendConfirm();
 			if (showEditableElements) sendShowEditableElements(true);
 			contextStore.syncVisualElementContextUrl(frameSrc);
+			sendState('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage);
+			if (newPage) siteLoading = true;
 		}
 
 		if (action === 'checkFieldAccess') receiveCheckFieldAccess(data);
@@ -188,7 +198,13 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 		if (action === 'addToContext') receiveAddToContext(data);
 
-		if (action === 'lists') emit('lists', Array.isArray(data) ? (data as ListData[]) : []);
+		if (action === 'lists') {
+			emit('lists', Array.isArray(data) ? (data as ListData[]) : []);
+
+			// The new page's elements are registered by its first lists
+			if (siteLoading) emit('siteLoad');
+			siteLoading = false;
+		}
 
 		if (action === 'selectRow') emit('selectRow', data as SelectRowData);
 
@@ -212,8 +228,16 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	watch(
 		() => zoom,
-		() => send('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage),
+		() => sendState('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage),
 	);
+
+	/**
+	 * The last message of each kind that replaces the site's state, so an unchanged one isn't sent and
+	 * re-rendered again. The site keeps them across re-renders; a page load starts it over.
+	 */
+	const sentState = new Map<SendAction, string>();
+	let sitePageLoad: string | null = null;
+	let siteLoading = false;
 
 	return {
 		sendSaved,
@@ -301,6 +325,13 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		frameEl?.contentWindow?.postMessage({ action, data }, frameSrc);
 	}
 
+	function sendState(action: SendAction, data: unknown) {
+		const json = JSON.stringify(data);
+		if (sentState.get(action) === json) return;
+		sentState.set(action, json);
+		send(action, JSON.parse(json));
+	}
+
 	function sendConfirm() {
 		const aiEnabled = serverStore.info.ai_enabled && (serverStore.info.ai_providers?.length ?? 0) > 0;
 
@@ -357,20 +388,20 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 	}
 
 	function sendListCapabilities(data: ListCapabilitiesData) {
-		send('listCapabilities', data);
+		sendState('listCapabilities', data);
 	}
 
 	function sendDraftRows(data: DraftRowsData) {
-		send('draftRows', JSON.parse(JSON.stringify(data)));
+		sendState('draftRows', data);
 	}
 
 	function sendPresence(data: PresenceData) {
 		lastPresence = JSON.parse(JSON.stringify(data));
-		send('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage);
+		sendState('presence', { scale: zoom ?? 1, blocks: lastPresence } satisfies PresenceMessage);
 	}
 
 	function sendRowLabels(data: RowLabelsData) {
-		send('rowLabels', data);
+		sendState('rowLabels', data);
 	}
 
 	function sendRowOrder(data: MoveRowData) {
