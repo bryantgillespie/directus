@@ -8,7 +8,7 @@ import { useRoute } from 'vue-router';
 import { z } from 'zod';
 import type { StaticToolDefinition } from '../composables/define-tool';
 import type { AppModelDefinition } from '../models';
-import { isVisualElement, type UploadedFileResult } from '../types/context';
+import { isVisualElement, type UploadedFileResult, type VisualEditorContext } from '../types/context';
 import { getAvailableModels, getModelKey, resolveModelByKey } from '../utils/available-models';
 import { unwrapToolCall } from '../utils/unwrap-tool-call';
 import { useAiContextStore } from './use-ai-context';
@@ -169,6 +169,7 @@ export const useAiStore = defineStore('ai-store', () => {
 
 	// Store snapshotted context attachments for sending with request
 	const pendingContextSnapshot = ref<ContextAttachment[]>([]);
+	const visualEditorSnapshot = ref<VisualEditorContext | null>(null);
 	const isPreparingSubmission = ref(false);
 
 	const transport = new DefaultChatTransport({
@@ -193,6 +194,7 @@ export const useAiStore = defineStore('ai-store', () => {
 			const context: {
 				attachments?: ContextAttachment[];
 				page?: { path: string; collection?: string; item?: string | number; module?: string };
+				visualEditor?: VisualEditorContext;
 			} = {
 				page: currentPageContext.value,
 			};
@@ -200,6 +202,8 @@ export const useAiStore = defineStore('ai-store', () => {
 			if (pendingContextSnapshot.value.length > 0) {
 				context.attachments = pendingContextSnapshot.value;
 			}
+
+			if (visualEditorSnapshot.value) context.visualEditor = visualEditorSnapshot.value;
 
 			return {
 				provider: selectedModel.value?.provider,
@@ -396,9 +400,10 @@ export const useAiStore = defineStore('ai-store', () => {
 		let uploadedFiles: Awaited<ReturnType<typeof contextStore.uploadPendingFiles>>;
 
 		try {
-			[pendingContextSnapshot.value, uploadedFiles] = await Promise.all([
+			[pendingContextSnapshot.value, uploadedFiles, visualEditorSnapshot.value] = await Promise.all([
 				contextStore.fetchContextData(),
 				contextStore.uploadPendingFiles(provider),
+				contextStore.fetchVisualEditorContext(),
 			]);
 		} catch (error) {
 			isPreparingSubmission.value = false;

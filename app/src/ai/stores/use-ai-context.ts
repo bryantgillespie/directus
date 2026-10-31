@@ -2,7 +2,7 @@ import type { ContextAttachment, PrimaryKey, ProviderFileRef, VisualElementConte
 import type { Item } from '@directus/types';
 import { getEndpoint } from '@directus/utils';
 import { defineStore } from 'pinia';
-import { computed, ref } from 'vue';
+import { computed, ref, shallowRef } from 'vue';
 import {
 	isFileContext,
 	isItemContext,
@@ -11,6 +11,7 @@ import {
 	isVisualElement,
 	type PendingContextItem,
 	type UploadedFileResult,
+	type VisualEditorContext,
 } from '../types';
 import api from '@/api';
 import { i18n } from '@/lang';
@@ -24,6 +25,9 @@ export const useAiContextStore = defineStore('ai-context-store', () => {
 	const pendingContext = ref<PendingContextItem[]>([]);
 
 	const visualElementContextUrl = ref<string | null>(null);
+
+	/** Set by the visual editor while it's open, read on every send so the AI sees the current selection */
+	const visualEditorContext = shallowRef<(() => Promise<VisualEditorContext | null>) | null>(null);
 
 	const visualElements = computed(() => pendingContext.value.filter(isVisualElement));
 
@@ -196,6 +200,14 @@ export const useAiContextStore = defineStore('ai-context-store', () => {
 		return results.filter((r): r is UploadedFileResult => r !== null);
 	};
 
+	const fetchVisualEditorContext = async () => {
+		try {
+			return (await visualEditorContext.value?.()) ?? null;
+		} catch {
+			return null;
+		}
+	};
+
 	const dehydrate = () => {
 		clearPendingContext();
 		visualElementContextUrl.value = null;
@@ -205,6 +217,7 @@ export const useAiContextStore = defineStore('ai-context-store', () => {
 		// State
 		pendingContext,
 		visualElementContextUrl,
+		visualEditorContext,
 
 		// Computed
 		visualElements,
@@ -221,6 +234,7 @@ export const useAiContextStore = defineStore('ai-context-store', () => {
 		clearVisualElementContext,
 		syncVisualElementContextUrl,
 		fetchContextData,
+		fetchVisualEditorContext,
 		uploadPendingFiles,
 		dehydrate,
 	};

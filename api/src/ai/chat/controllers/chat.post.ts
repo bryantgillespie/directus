@@ -34,6 +34,7 @@ export const aiChatPostHandler: RequestHandler = async (req, res, _next) => {
 		schema: req.schema,
 		systemPrompt: aiSettings.ai_system_prompt,
 		...(toolApprovals && { toolApprovals }),
+		...(context && { context }),
 	});
 
 	const validationResult = await safeValidateUIMessages({ messages: fixedMessages });

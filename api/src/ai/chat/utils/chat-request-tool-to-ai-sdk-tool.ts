@@ -5,7 +5,7 @@ import { jsonSchema, tool, zodSchema } from 'ai';
 import type { MountedToolRegistry } from '../../tools/index.js';
 import { ALL_TOOLS, ToolRegistry } from '../../tools/index.js';
 import type { RootTool, ToolResult } from '../../tools/types.js';
-import type { ChatRequestTool, ToolApprovalMode } from '../models/chat-request.js';
+import type { ChatContext, ChatRequestTool, ToolApprovalMode } from '../models/chat-request.js';
 
 export const chatRequestToolsToAiSdkTools = ({
 	chatRequestTools,
@@ -13,12 +13,14 @@ export const chatRequestToolsToAiSdkTools = ({
 	schema,
 	systemPrompt,
 	toolApprovals,
+	context,
 }: {
 	chatRequestTools: ChatRequestTool[];
 	accountability: Accountability;
 	schema: SchemaOverview;
 	systemPrompt?: string | null;
 	toolApprovals?: Record<string, ToolApprovalMode>;
+	context?: ChatContext;
 }): Record<string, Tool> => {
 	const requestedToolNames = chatRequestTools.flatMap((chatRequestTool) => {
 		if (typeof chatRequestTool !== 'string') return [];
@@ -32,6 +34,7 @@ export const chatRequestToolsToAiSdkTools = ({
 		schema,
 		systemPrompt,
 		toolNames: requestedToolNames,
+		chatContext: context,
 		isToolCallApproved: () => true,
 	});
 

@@ -33,6 +33,14 @@ const VisualElementContextData = z.object({
 	collection: z.string(),
 	item: z.union([z.string(), z.number()]),
 	fields: z.array(z.string()).optional(),
+	version: z.string().optional(),
+	parent: z
+		.object({
+			collection: z.string(),
+			item: z.union([z.string(), z.number()]),
+			version: z.string(),
+		})
+		.optional(),
 	rect: z
 		.object({
 			top: z.number(),
@@ -76,14 +84,35 @@ export const PageContext = z.object({
 	path: z.string(),
 	collection: z.string().optional(),
 	item: z.union([z.string(), z.number()]).optional(),
+	version: z.string().optional(),
 	module: z.string().optional(),
 });
 
 export type PageContext = z.infer<typeof PageContext>;
 
+export const VisualEditorContext = z.object({
+	page: z.object({
+		collection: z.string(),
+		item: z.union([z.string(), z.number()]),
+		title: z.string().optional(),
+		version: z.string().nullable(),
+	}),
+	selected: z
+		.object({
+			collection: z.string(),
+			item: z.union([z.string(), z.number()]),
+			label: z.string(),
+			values: z.record(z.string(), z.unknown()).nullable(),
+		})
+		.nullable(),
+});
+
+export type VisualEditorContext = z.infer<typeof VisualEditorContext>;
+
 export const ChatContext = z.object({
 	attachments: z.array(ContextAttachment).max(10).optional(),
 	page: PageContext.optional(),
+	visualEditor: VisualEditorContext.optional(),
 });
 
 export type ChatContext = z.infer<typeof ChatContext>;

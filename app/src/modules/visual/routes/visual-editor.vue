@@ -21,6 +21,7 @@ import { useRouter } from 'vue-router';
 import AiConversation from '@/ai/components/ai-conversation.vue';
 import AiMagicButton from '@/ai/components/ai-magic-button.vue';
 import { useAiStore } from '@/ai/stores/use-ai';
+import { useAiContextStore } from '@/ai/stores/use-ai-context';
 import TransitionExpand from '@/components/transition/expand.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VListItemContent from '@/components/v-list-item-content.vue';
@@ -226,7 +227,36 @@ const fieldsTarget = computed(() => {
 	};
 });
 
-const panelItem = computed(() => (fieldsTarget.value ? `${fieldsTarget.value.collection}:${fieldsTarget.value.primaryKey}` : null));
+const aiContextStore = useAiContextStore();
+
+aiContextStore.visualEditorContext = async () => {
+	const root = rootList.value;
+	if (!root) return null;
+
+	const target = blocks.selected.value ? fieldsTarget.value : null;
+
+	return {
+		page: {
+			collection: root.collection,
+			item: root.item,
+			title: dynamicDisplay.value,
+			version: selectedVersion.value?.key ?? null,
+		},
+		selected: target && {
+			collection: target.collection,
+			item: target.primaryKey,
+			label: target.title,
+			values: await target.read().catch(() => null),
+		},
+	};
+};
+
+onBeforeUnmount(() => (aiContextStore.visualEditorContext = null));
+
+const panelItem = computed(() =>
+	fieldsTarget.value ? `${fieldsTarget.value.collection}:${fieldsTarget.value.primaryKey}` : null,
+);
+
 const remoteSaves = ref(0);
 
 const presence = useBlockPresence({
@@ -236,7 +266,8 @@ const presence = useBlockPresence({
 	sendPreview: (data) => editingLayer.value?.sendPreview(data),
 	refreshCanvas: () => {
 		const root = rootList.value;
-		if (root) editingLayer.value?.sendSaved({ key: root.key, collection: root.collection, item: root.item, payload: {} });
+		if (root)
+			editingLayer.value?.sendSaved({ key: root.key, collection: root.collection, item: root.item, payload: {} });
 		blocks.refreshAll();
 		remoteSaves.value++;
 	},
@@ -253,7 +284,9 @@ watch(
 		pageVersionId.value = root && version ? await getPageVersionId(root, version.key) : null;
 
 		draftVersionId.value =
-			root && !version ? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null) : null;
+			root && !version
+				? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null)
+				: null;
 	},
 	{ immediate: true },
 );
@@ -275,7 +308,8 @@ const otherPageRoom = computed(() => {
 	const root = rootList.value;
 	if (!root) return null;
 	if (pageVersionId.value) return { collection: root.collection, item: root.item, version: null, published: true };
-	if (draftVersionId.value) return { collection: root.collection, item: root.item, version: draftVersionId.value, published: false };
+	if (draftVersionId.value)
+		return { collection: root.collection, item: root.item, version: draftVersionId.value, published: false };
 	return null;
 });
 
@@ -284,7 +318,10 @@ const otherPageState = ref<BlockRoomState | null>(null);
 
 /** Everyone on the page in either mode. Both page rooms have everyone, since each editor joins both. */
 const headerUsers = computed(() =>
-	uniqBy([...presence.users.value, ...(pageState.value?.users ?? []), ...(otherPageState.value?.users ?? [])], 'connection'),
+	uniqBy(
+		[...presence.users.value, ...(pageState.value?.users ?? []), ...(otherPageState.value?.users ?? [])],
+		'connection',
+	),
 );
 
 /**
@@ -416,7 +453,8 @@ function dropNewBlock(list: ListData, collection: string, index: number) {
 
 	const needsInput = fieldsStore.getFieldsForCollection(collection).some((field) => {
 		if (field.schema?.is_primary_key || setByInsert.has(field.field) || values[field.field] !== undefined) return false;
-		if (field.schema?.default_value != null || field.meta?.special?.some((special) => AUTO_SPECIALS.has(special))) return false;
+		if (field.schema?.default_value != null || field.meta?.special?.some((special) => AUTO_SPECIALS.has(special)))
+			return false;
 
 		// A NOT NULL column without a default fails the insert just like a required field
 		return field.meta?.required || (field.schema && !field.schema.is_nullable);
@@ -813,11 +851,7 @@ function useVersionSelection() {
 			</template>
 
 			<template #append-url>
-				<CollabIndicatorHeader
-					v-if="headerUsers.length > 1"
-					:model-value="headerUsers"
-					:statuses="headerStatuses"
-				/>
+				<CollabIndicatorHeader v-if="headerUsers.length > 1" :model-value="headerUsers" :statuses="headerStatuses" />
 
 				<BlockCollab
 					v-if="rootList"

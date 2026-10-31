@@ -313,4 +313,30 @@ describe('formatContextForSystemPrompt', () => {
 		expect(result).toContain('[Item: Orphan Item — key: 999]');
 		expect(result).not.toContain('[Item: Orphan Item ()]');
 	});
+
+	test('formats the visual editor page and selected block', () => {
+		const result = formatContextForSystemPrompt({
+			visualEditor: {
+				page: { collection: 'pages', item: 'p1', title: 'Home', version: 'draft' },
+				selected: { collection: 'block_hero', item: 'b1', label: 'Hero <b>', values: { headline: 'Hi' } },
+			},
+		});
+
+		expect(result).toContain('<visual_editing>');
+		expect(result).toContain('the page pages/p1 "Home" in the visual editor, on its "draft" version');
+		expect(result).toContain('### block_hero/b1 — "Hero &lt;b&gt;"');
+		expect(result).toContain('The form open in the side panel is this block');
+		expect(result).toContain('&quot;headline&quot;: &quot;Hi&quot;');
+		expect(result).toContain('are saved to the "draft" version automatically');
+	});
+
+	test('says when no block is selected on the published page', () => {
+		const result = formatContextForSystemPrompt({
+			visualEditor: { page: { collection: 'pages', item: 'p1', version: null }, selected: null },
+		});
+
+		expect(result).toContain('on the published version');
+		expect(result).toContain('No block is selected. The form open in the side panel is the page itself.');
+		expect(result).not.toContain('## Selected Block');
+	});
 });

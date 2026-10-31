@@ -47,23 +47,34 @@ export const useAiTools = (options: UseAiToolsOptions) => {
 		name: `set-form-values-${componentUid}`,
 		displayName: t('ai_tools.update_form_values'),
 		description:
-			"Update field values in the form currently open in the UI. Changes are local until the user saves. Does NOT update the database — use the items tool with action: 'update' for that. IMPORTANT: This tool ONLY affects the page currently open in the editor. To modify user-attached context items, use the items tool instead.",
-		inputSchema: writeInputSchema,
-		execute: (args) => {
+			"Update field values in the form currently open in the UI. List the fields you are changing in `fields`; only those are set, every other field keeps its current value. Changes are local until the user saves. Does NOT update the database — use the items tool with action: 'update' for that. IMPORTANT: This tool ONLY affects the page currently open in the editor. To modify user-attached context items, use the items tool instead.",
+		// Models tend to resend the whole form from memory, so only the listed fields are applied
+		inputSchema: computed(() =>
+			z.object({
+				fields: options.fieldNames.value.length > 0 ? z.array(z.enum(options.fieldNames.value)) : z.array(z.string()),
+				values: writeInputSchema.value,
+			}),
+		),
+		execute: ({ fields, values }) => {
 			const output: string[] = [];
+			const changes: Record<string, unknown> = {};
 
-			for (const [key, value] of Object.entries(args)) {
+			for (const key of fields) {
+				if (!(key in values)) continue;
+
+				const value = values[key];
+
 				if (options.collabContext?.focusedFields.includes(key)) {
-					delete args[key];
 					output.push(`Field ${key} could not be set to ${value} because it is focused by another user`);
 					continue;
 				}
 
 				options.setValue(key, value);
+				changes[key] = value;
 				output.push(`Successfully set form field ${key} to value ${value}`);
 			}
 
-			options.collabContext?.update?.(args);
+			options.collabContext?.update?.(changes);
 
 			return output;
 		},

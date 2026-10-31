@@ -1,4 +1,4 @@
-import type { ChatContext, ContextAttachment } from '../models/chat-request.js';
+import type { ChatContext, ContextAttachment, VisualEditorContext } from '../models/chat-request.js';
 
 function escapeAngleBrackets(text: string): string {
 	return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -47,6 +47,48 @@ To update: items tool with collection="${collection}", keys=["${item}"], action=
 \`\`\`json
 ${escapeAngleBrackets(JSON.stringify(att.snapshot, null, 2))}
 \`\`\``;
+}
+
+function formatVisualEditor({ page, selected }: VisualEditorContext): string {
+	const pageRef = `${escapeAngleBrackets(page.collection)}/${escapeAngleBrackets(String(page.item))}`;
+	const title = page.title ? ` "${escapeAngleBrackets(page.title)}"` : '';
+
+	const lines = [
+		`## Visual Editor
+The user is editing the page ${pageRef}${title} in the visual editor, ${
+			page.version ? `on its "${escapeAngleBrackets(page.version)}" version` : 'on the published version'
+		}.`,
+	];
+
+	if (page.version) {
+		lines.push(
+			`Updates through the items tool to this page or its blocks are saved to the "${escapeAngleBrackets(page.version)}" version automatically, so the published page doesn't change. Creating or deleting items there isn't supported yet; tell the user to do that in the editor. Reads through the items tool return published values.`,
+		);
+	}
+
+	if (!selected) {
+		lines.push('No block is selected. The form open in the side panel is the page itself.');
+		return lines.join('\n');
+	}
+
+	const collection = escapeAngleBrackets(selected.collection);
+	const item = escapeAngleBrackets(String(selected.item));
+
+	lines.push(`
+## Selected Block
+The user has this block selected. When they say "this block", "this section" or similar without naming one, they mean this block.
+
+### ${collection}/${item} — "${escapeAngleBrackets(selected.label)}"
+The form open in the side panel is this block. To change it, use the form-values tools and send only the fields you are changing: the user reviews and saves the changes, they go into the version the user has open, and collaborators see them live. To change other blocks or items, use the items tool as usual.`);
+
+	if (selected.values) {
+		lines.push(`Its current saved values (earlier messages may be about other blocks):
+\`\`\`json
+${escapeAngleBrackets(JSON.stringify(selected.values, null, 2))}
+\`\`\``);
+	}
+
+	return lines.join('\n');
 }
 
 function formatPrompt(att: ContextAttachment & { type: 'prompt' }): string {
@@ -136,19 +178,25 @@ ${itemLines}`);
 	}
 
 	// 3. Visual editing context
+	const visualSections: string[] = [];
+
+	if (context.visualEditor) visualSections.push(formatVisualEditor(context.visualEditor));
+
 	if (groups.visualElements.length > 0) {
 		const elementLines = groups.visualElements.map(formatVisualElement).join('\n\n');
 
-		parts.push(`<visual_editing>
-## Selected Elements
+		visualSections.push(`## Selected Elements
 The user selected these elements for editing in the visual editor.
 
 IMPORTANT: For visual editor elements, ALWAYS use the items tool:
 - To UPDATE: items tool with action: 'update', collection, keys, and data
 - NEVER use form-values tools for visual editor elements
 
-${elementLines}
-</visual_editing>`);
+${elementLines}`);
+	}
+
+	if (visualSections.length > 0) {
+		parts.push(`<visual_editing>\n${visualSections.join('\n\n')}\n</visual_editing>`);
 	}
 
 	// 4. Attachment rules (only if any attachments exist)

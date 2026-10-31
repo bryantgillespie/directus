@@ -4,6 +4,7 @@ import type { Accountability, SchemaOverview } from '@directus/types';
 import { isObject, toArray } from '@directus/utils';
 import { z } from 'zod';
 import { Url } from '../../utils/url.js';
+import type { ChatContext } from '../chat/models/chat-request.js';
 import { schema as schemaTool } from './schema/index.js';
 import { getToolTypeStrings } from './schema-to-type-string.js';
 import { createSearchIndex, type ToolSearchResults } from './search-index.js';
@@ -43,6 +44,8 @@ export type ToolDetail = {
 
 export type ToolRegistryMountContext = {
 	accountability?: Accountability | undefined;
+	/** What the user has open in the app, so tools can follow it (e.g. save to the draft being edited) */
+	chatContext?: ChatContext | undefined;
 	allowDeletes?: boolean | undefined;
 	isToolCallApproved?: ((options: { args: Record<string, unknown>; tool: ToolConfig<any> }) => boolean) | undefined;
 	schema: SchemaOverview;
@@ -217,6 +220,7 @@ export class MountedToolRegistry {
 				args,
 				schema: this.#context.schema,
 				accountability: this.#context.accountability,
+				context: this.#context.chatContext,
 			});
 
 			this.#addUrl(tool, args, result);
