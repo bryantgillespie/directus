@@ -85,6 +85,8 @@ const emit = defineEmits<{
 	inlineEdit: [data: InlineEditData];
 	inlineInput: [data: InlineInputData];
 	paletteTarget: [data: PaletteTargetData];
+	/** The site's answer to a palette drag's release: where the block lands, for the release's own position */
+	paletteDrop: [data: PaletteTargetData];
 	saved: [data: { collection: string; primaryKey: PrimaryKey }];
 	switchVersion: [versionKey: ContentVersion['key'], onSwitched: () => void];
 }>();
@@ -118,9 +120,11 @@ const {
 	sendListCapabilities,
 	sendDraftRows,
 	sendPresence,
+	commitInlineEdit,
 } = useWebsiteFrame({ onClickEdit });
 
 defineExpose({
+	commitInlineEdit,
 	sendSaved,
 	sendSelectRow,
 	sendHoverRow,
@@ -221,7 +225,20 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (action === 'inlineEdit' && isInlineField(data)) emit('inlineEdit', data as InlineEditData);
 		if (action === 'inlineInput' && isInlineField(data)) emit('inlineInput', data as InlineInputData);
 		if (action === 'paletteTarget') emit('paletteTarget', data as PaletteTargetData);
+		if (action === 'paletteDrop') emit('paletteDrop', data as PaletteTargetData);
 	});
+
+	// Focus moving from the site into the editor (its panels, Save) looks to the site like switching windows,
+	// which keeps an inline edit open. A click or focus here ends it, so the text is saved, not left behind.
+	useEventListener('pointerdown', () => commitInlineEdit(), { capture: true });
+
+	useEventListener(
+		'focusin',
+		(event: FocusEvent) => {
+			if (event.target !== frameEl) commitInlineEdit();
+		},
+		{ capture: true },
+	);
 
 	watch(
 		() => showEditableElements,
@@ -259,7 +276,13 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		sendListCapabilities,
 		sendDraftRows,
 		sendPresence,
+		commitInlineEdit,
 	};
+
+	/** Ends an inline edit on the site, saving it; the site ignores it when nothing is being edited */
+	function commitInlineEdit() {
+		send('commitInlineEdit', null);
+	}
 
 	function receiveNavigation(data: unknown) {
 		const { url, title } = data as NavigationData;
@@ -435,9 +458,9 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 	/**
 	 * Forwards a palette drag's pointer into the site's viewport, accounting for the frame's zoom. Returns
-	 * whether the pointer is over the site.
+	 * whether the pointer is over the site. `drop` marks the release, which the site answers with `paletteDrop`.
 	 */
-	function sendPaletteDrag(pointer: { x: number; y: number; keys: string[] } | null) {
+	function sendPaletteDrag(pointer: { x: number; y: number; keys: string[]; drop?: boolean } | null) {
 		if (!pointer || !frameEl) {
 			paletteFrameBox = null;
 			send('paletteDrag', null);
@@ -457,7 +480,12 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		send(
 			'paletteDrag',
 			inside
-				? { x: (pointer.x - rect.left) / scale, y: (pointer.y - rect.top) / scale, keys: [...pointer.keys] }
+				? {
+						x: (pointer.x - rect.left) / scale,
+						y: (pointer.y - rect.top) / scale,
+						keys: [...pointer.keys],
+						...(pointer.drop ? { drop: true } : {}),
+					}
 				: null,
 		);
 

@@ -133,6 +133,12 @@ export class DirectusFrame {
 		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
 		if (action === 'paletteDrag') BlockOverlay.paletteDrag(data as PaletteDragData);
 		if (action === 'presence' && this.blocksEnabled) PresenceOverlay.set(data as PresenceMessage);
+
+		// The editor took focus (a click on its panels or Save), which the site can't tell from switching windows
+		if (action === 'commitInlineEdit' && InlineEditor.active) {
+			InlineEditor.commit();
+			this.flushHeldSaves();
+		}
 	}
 
 	receiveConfirm() {

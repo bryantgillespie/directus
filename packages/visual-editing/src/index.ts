@@ -10,6 +10,7 @@ import { ListStore } from './lib/list-store.ts';
 import { OverlayManager } from './lib/overlay-manager.ts';
 import { PageManager } from './lib/page-manager.ts';
 import { PresenceOverlay } from './lib/presence-overlay.ts';
+import { RectTracker } from './lib/rect-tracker.ts';
 import type { CheckFieldAccessData, EditableElementOptions, EditConfig, ListConfig } from './lib/types/index.ts';
 
 export async function apply({
@@ -58,10 +59,14 @@ export async function apply({
 
 	// Stamping a new draft block's id can turn its fields and nested lists into ones to register
 	const resync = () => {
+		// A list the site re-mounted would otherwise find its old key taken and register under a new one
+		ListStore.removeDetached();
 		syncLists(options);
 		registerElements(EditableElement.query(undefined), options, false);
 		BlockOverlay.removeDetached();
 		PresenceOverlay.render();
+		// The page changed, which can move what the overlays are drawn over
+		RectTracker.check();
 		sendLists();
 	};
 
@@ -79,6 +84,7 @@ export async function apply({
 			onRemove: (data) => directusFrame.send('removeRow', data),
 			onDuplicate: (data) => directusFrame.send('duplicateRow', data),
 			onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
+			onPaletteDrop: (data) => directusFrame.send('paletteDrop', data),
 		});
 
 		InlineEditor.start(

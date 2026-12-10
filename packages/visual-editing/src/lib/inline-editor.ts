@@ -151,9 +151,10 @@ export class InlineEditor {
 		const target = event.target as Node;
 
 		// Keeps links and the site's own click handlers from firing while editing
+		// Immediate, since the row click listener is on the document too and would select the row again
 		if (InlineEditor.editing?.item.element.contains(target)) {
 			event.preventDefault();
-			event.stopPropagation();
+			event.stopImmediatePropagation();
 			return;
 		}
 
@@ -162,7 +163,7 @@ export class InlineEditor {
 		if (!armed?.element.contains(target)) return;
 
 		event.preventDefault();
-		event.stopPropagation();
+		event.stopImmediatePropagation();
 		InlineEditor.begin(armed, event);
 	};
 
@@ -192,6 +193,7 @@ export class InlineEditor {
 		element.addEventListener('keydown', InlineEditor.onKeyDown);
 		element.addEventListener('blur', InlineEditor.onBlur);
 		element.addEventListener('input', InlineEditor.onTyping);
+		element.addEventListener('paste', InlineEditor.onPaste);
 		element.focus();
 		InlineEditor.sendInput(item, toValue(text.nodeValue ?? '', text.nodeValue ?? ''));
 
@@ -254,7 +256,33 @@ export class InlineEditor {
 		InlineEditor.onInput?.({ collection, item: primaryKey, field: fields[0], value });
 	}
 
-	/** Switching windows blurs too, and shouldn't save half-typed text; the edit stays open instead */
+	/** Single-line fields: pasted line breaks become spaces, rather than breaks the saved text would drop */
+	private static onPaste = (event: ClipboardEvent) => {
+		const text = event.clipboardData?.getData('text/plain');
+		if (text === undefined) return;
+
+		event.preventDefault();
+		const line = text.replace(/\s*[\r\n]+\s*/g, ' ');
+
+		// insertText keeps the browser's undo history; the fallback is for browsers that dropped it
+		if (document.execCommand?.('insertText', false, line)) return;
+
+		const range = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0) : null;
+		if (!range) return;
+
+		range.deleteContents();
+		const node = document.createTextNode(line);
+		range.insertNode(node);
+		range.setStartAfter(node);
+		range.collapse(true);
+		InlineEditor.onTyping();
+	};
+
+	/**
+	 * Switching windows blurs too, and shouldn't save half-typed text; the edit stays open instead. A click
+	 * into the editor around the site also takes the frame's focus, so the editor ends the edit itself
+	 * (`commit()` through the `commitInlineEdit` message).
+	 */
 	private static onBlur = () => {
 		if (document.hasFocus()) InlineEditor.end(true);
 	};
@@ -282,6 +310,7 @@ export class InlineEditor {
 		element.removeEventListener('keydown', InlineEditor.onKeyDown);
 		element.removeEventListener('blur', InlineEditor.onBlur);
 		element.removeEventListener('input', InlineEditor.onTyping);
+		element.removeEventListener('paste', InlineEditor.onPaste);
 		if (InlineEditor.inputTimer !== null) clearTimeout(InlineEditor.inputTimer);
 		InlineEditor.inputTimer = null;
 		element.removeAttribute('contenteditable');

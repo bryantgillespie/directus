@@ -42,6 +42,7 @@ import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composab
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
+import { previewableChanges } from '@/modules/visual/utils/preview-changes';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
@@ -272,7 +273,7 @@ const presence = useBlockPresence({
 	blocks,
 	panelItem,
 	sendPresence: (data) => editingLayer.value?.sendPresence(data),
-	sendPreview: (data) => editingLayer.value?.sendPreview(data),
+	sendPreview,
 	refreshCanvas: () => {
 		const root = rootList.value;
 		if (root)
@@ -384,10 +385,15 @@ function onFieldsPreview(changes: Record<string, any>) {
 	const target = fieldsTarget.value;
 	if (!target) return;
 
+	sendPreview({ collection: target.collection, item: target.primaryKey, changes });
+}
+
+/** Unsaved changes shown on the site, cut down to what it may see (see previewableChanges) */
+function sendPreview({ collection, item, changes }: { collection: string; item: PrimaryKey; changes: Record<string, any> }) {
 	editingLayer.value?.sendPreview({
-		collection: target.collection,
-		item: target.primaryKey,
-		changes: JSON.parse(JSON.stringify(changes)),
+		collection,
+		item,
+		changes: previewableChanges(changes, (field) => fieldsStore.getField(collection, field)),
 	});
 }
 
@@ -408,8 +414,30 @@ const creatingActive = computed({
 const paletteDrag = ref<{ label: string; x: number; y: number } | null>(null);
 let paletteTarget: PaletteTargetData = null;
 
+/** Sites from before the release got its own answer only report the spot as it changes */
+const PALETTE_DROP_TIMEOUT = 300;
+let paletteDropWaiter: ((target: PaletteTargetData) => void) | null = null;
+
 function onPaletteTarget(target: PaletteTargetData) {
 	paletteTarget = target;
+}
+
+function onPaletteDrop(target: PaletteTargetData) {
+	paletteDropWaiter?.(target);
+}
+
+function waitForPaletteDrop() {
+	return new Promise<PaletteTargetData>((resolve) => {
+		const timeout = setTimeout(() => done(paletteTarget), PALETTE_DROP_TIMEOUT);
+
+		const done = (target: PaletteTargetData) => {
+			clearTimeout(timeout);
+			paletteDropWaiter = null;
+			resolve(target);
+		};
+
+		paletteDropWaiter = done;
+	});
 }
 
 function onPaletteDragStart(collection: string, event: PointerEvent) {
@@ -444,23 +472,24 @@ function onPaletteDragStart(collection: string, event: PointerEvent) {
 
 	const onCancel = () => finish(false);
 
-	const finish = (commit: boolean) => {
-		if (frame !== null) {
-			cancelAnimationFrame(frame);
-			if (commit) flush();
-		}
+	const finish = async (commit: boolean) => {
+		if (frame !== null) cancelAnimationFrame(frame);
+		frame = null;
 
 		window.removeEventListener('pointermove', onMove);
 		window.removeEventListener('pointerup', onUp);
 		window.removeEventListener('pointercancel', onCancel);
 		window.removeEventListener('keydown', onKeyDown);
 		cancelPaletteDrag = null;
-		editingLayer.value?.sendPaletteDrag(null);
 		paletteDrag.value = null;
 
-		const target = paletteTarget;
+		// The spot the site last reported is for an earlier position, so the release asks for its own
+		const overSite = commit && !!latest && !!editingLayer.value?.sendPaletteDrag({ ...latest, keys, drop: true });
+		const target = overSite ? await waitForPaletteDrop() : null;
+		editingLayer.value?.sendPaletteDrag(null);
+
 		const list = target && blocks.lists.value.find((candidate) => candidate.key === target.key);
-		if (commit && target && list) dropNewBlock(list, collection, target.index);
+		if (target && list) dropNewBlock(list, collection, target.index);
 	};
 
 	const onUp = () => finish(true);
@@ -558,6 +587,9 @@ function getListCapabilities() {
 	if (isMobile.value) return capabilities;
 
 	for (const list of blocks.lists.value) {
+		// Lists the site reports outside the page get no block controls
+		if (!blocks.isOnPage(list)) continue;
+
 		const { rowCollection } = blocks.getSchema(list)!;
 
 		capabilities[list.key] = {
@@ -646,6 +678,8 @@ function onSiteInlineEdit({ key, collection, item, field, value, previous }: Inl
 		);
 
 	for (const list of blocks.lists.value) {
+		if (!blocks.isOnPage(list)) continue;
+
 		const row = list.rows.find((candidate) => {
 			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
 			return info?.collection === collection && String(info.item) === String(item);
@@ -656,6 +690,12 @@ function onSiteInlineEdit({ key, collection, item, field, value, previous }: Inl
 
 	// A block not found yet (labels still loading) would otherwise be written live, around the draft
 	if (blocks.isBlockCollection(collection)) return refuse();
+
+	// Only the page itself saves straight from the site; anything else it names is edited through its edit button
+	if (!blocks.isPageItem(collection, item)) {
+		notificationsStore.add({ title: t('visual_editor_inline_off_page'), icon: 'warning' });
+		return refuse();
+	}
 
 	const target = { key, collection, item };
 	return saveIfStored(blocks.readItem(target), () => blocks.updateItem(target, { [field]: value }));
@@ -1103,6 +1143,7 @@ function useVersionSelection() {
 					@inline-input="presence.onInlineInput"
 					@site-load="presence.resendPreviews"
 					@palette-target="onPaletteTarget"
+					@palette-drop="onPaletteDrop"
 					@switch-version="onSwitchVersion"
 				/>
 			</template>

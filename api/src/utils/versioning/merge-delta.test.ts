@@ -1,6 +1,6 @@
 import { SchemaBuilder } from '@directus/schema-builder';
 import { describe, expect, test } from 'vitest';
-import { mergeDelta } from './merge-delta.js';
+import { MAX_CHANGE_ENTRIES, mergeDelta } from './merge-delta.js';
 
 const schema = new SchemaBuilder()
 	.collection('pages', (c) => {
@@ -31,6 +31,12 @@ const schema = new SchemaBuilder()
 		c.field('item').a2o(['authors', 'cards']);
 	})
 	.build();
+
+const sortedSchema = structuredClone(schema);
+
+for (const relation of sortedSchema.relations) {
+	if (relation.collection === 'blocks' && relation.field === 'page') relation.meta!.sort_field = 'sort';
+}
 
 const change = (parts: Partial<Record<'create' | 'update' | 'delete', any[]>>) => ({
 	create: [],
@@ -165,5 +171,56 @@ describe('mergeDelta', () => {
 		);
 
 		expect(result['blocks']).toEqual(change({ update: [{ id: 1, label: 'A' }], delete: [2] }));
+	});
+
+	test('a later save of a deleted row undoes the delete', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ delete: [1, 2] }) },
+			{ blocks: change({ update: [{ id: 1, label: 'Back' }] }) },
+		);
+
+		expect(result['blocks']).toEqual(change({ update: [{ id: 1, label: 'Back' }], delete: [2] }));
+	});
+
+	test('refuses sort values that collide with a row another save added', () => {
+		const base = { blocks: change({ create: [{ id: 9, sort: 2 }] }) };
+
+		const incoming = {
+			blocks: change({
+				update: [
+					{ id: 1, sort: 1 },
+					{ id: 2, sort: 2 },
+				],
+			}),
+		};
+
+		expect(() => mergeDelta(sortedSchema, 'pages', base, incoming)).toThrow(/Sort conflict/);
+	});
+
+	test('accepts sort values for every row the save knew of', () => {
+		const base = { blocks: change({ create: [{ id: 9, sort: 3 }], update: [{ id: 1, sort: 2 }] }) };
+
+		const incoming = {
+			blocks: change({
+				update: [
+					{ id: 1, sort: 1 },
+					{ id: 9, sort: 2 },
+				],
+			}),
+		};
+
+		expect(mergeDelta(sortedSchema, 'pages', base, incoming)['blocks']).toEqual(
+			change({ create: [{ id: 9, sort: 2 }], update: [{ id: 1, sort: 1 }] }),
+		);
+	});
+
+	test('refuses a change with too many rows', () => {
+		const update = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, id) => ({ id }));
+
+		expect(() => mergeDelta(schema, 'pages', { blocks: change({}) }, { blocks: change({ update }) })).toThrow(
+			/more than/,
+		);
 	});
 });

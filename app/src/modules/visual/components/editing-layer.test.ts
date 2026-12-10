@@ -518,3 +518,30 @@ describe('inline edits', () => {
 		expect(wrapper.emitted('inlineEdit')).toBeUndefined();
 	});
 });
+
+describe('inline edits on the site', () => {
+	it('tells the site to save its inline edit when the editor takes focus', () => {
+		mountEditingLayer();
+		postMessageSpy.mockClear();
+
+		document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+
+		expect(postMessageSpy).toHaveBeenCalledWith({ action: 'commitInlineEdit', data: null }, FRAME_SRC);
+	});
+});
+
+describe('palette drop', () => {
+	it("passes on the site's answer to a palette release", () => {
+		const wrapper = mountEditingLayer();
+
+		window.dispatchEvent(
+			new MessageEvent('message', {
+				origin: FRAME_SRC,
+				source: window,
+				data: { action: 'paletteDrop', data: { key: 'page', index: 2 } },
+			}),
+		);
+
+		expect(wrapper.emitted('paletteDrop')).toEqual([[{ key: 'page', index: 2 }]]);
+	});
+});

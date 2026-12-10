@@ -5,24 +5,22 @@ import { isSystemCollection } from '@directus/system-data';
 import type { Accountability, Item, PrimaryKey, SchemaOverview } from '@directus/types';
 import {
 	buildPayload,
-	findParentInitialValue,
-	findParentRelationCandidates,
-	getSchemaPrimaryKeyFields,
-	mergeNestedRelationDeltaInto,
+	findIdentityConflict,
+	findParentRelationPaths,
+	findPathInitialValue,
+	type ParentHop,
 	type ParentRef,
-	type ParentRelation,
-	prefixChildFields,
+	prefixPathFields,
 	resolveWriteTarget,
 	toArray,
 	WRITE_TARGET_REFUSAL,
 } from '@directus/utils';
 import { isObject } from 'graphql-compose';
-import { pick } from 'lodash-es';
 import { z } from 'zod';
 import { CollectionsService } from '../../../services/collections.js';
 import { ItemsService } from '../../../services/items.js';
 import { VersionsService } from '../../../services/versions.js';
-import { ensureVersionId } from '../../../utils/ensure-version-id.js';
+import { ensureVersionId, findVersionId } from '../../../utils/ensure-version-id.js';
 import { requireText } from '../../../utils/require-text.js';
 import type { ChatContext, ContextAttachment } from '../../chat/models/chat-request.js';
 import { defineTool } from '../define-tool.js';
@@ -119,9 +117,69 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 		});
 
 		const collectionHasVersioning = createCollectionVersioningResolver(schema, accountability);
+		const versionsService = new VersionsService({ schema, accountability });
+		const readParent = createParentReader(versionsService, schema, accountability);
+
+		// A singleton has one row, so creating it is an update; both go through the same draft checks
+		if (isSingleton && (args.action === 'create' || args.action === 'update')) {
+			if (Array.isArray(args.data)) {
+				throw new InvalidPayloadError({ reason: 'Invalid data payload, object expected' });
+			}
+
+			const sanitizedQuery = await buildSanitizedQueryFromArgs(args, schema, accountability);
+			const collectionIsVersioned = await collectionHasVersioning(args.collection);
+			const needsVersionRouting = collectionIsVersioned || hasDraftVersionHint(args, context, schema, true);
+
+			if (!needsVersionRouting) {
+				await itemsService.upsertSingleton(args.data);
+
+				return {
+					type: 'text',
+					data: (await itemsService.readSingleton(sanitizedQuery)) || null,
+				};
+			}
+
+			const primaryKeyField = getPrimaryKeyField(schema, args.collection);
+			const singleton = await itemsService.readSingleton({ fields: [primaryKeyField] });
+			const singletonKey = singleton?.[primaryKeyField];
+
+			// Without a row there's nothing to draft against, and writing one would publish it
+			if (singletonKey === undefined || singletonKey === null) {
+				throw new InvalidPayloadError({
+					reason: formatVersioningRefusal(
+						ITEM_TOOL_REFUSAL.NO_PUBLISHED_SINGLETON,
+						'This singleton has no published row to save a draft of.',
+					),
+				});
+			}
+
+			const result = await updateWithVersionRouting({
+				args,
+				schema,
+				accountability,
+				context,
+				sanitizedQuery,
+				itemsService,
+				versionsService,
+				readParent,
+				collectionHasVersioning,
+				updates: [{ key: singletonKey as PrimaryKey, data: args.data }],
+				isSingleton,
+			});
+
+			return {
+				type: 'text',
+				data: result[0] ?? null,
+			};
+		}
 
 		if (args.action === 'create') {
-			if (hasDraftVersionHint(args, context, schema)) {
+			const data = toArray(args.data);
+
+			if (
+				isDraftVersionKey(args.query?.version) ||
+				(await createsUnderDraftPage(data, args.collection, context, schema, collectionHasVersioning, readParent))
+			) {
 				throw new InvalidPayloadError({
 					reason: formatVersioningRefusal(
 						WRITE_TARGET_REFUSAL.VERSIONING_REQUIRED,
@@ -131,25 +189,7 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 			}
 
 			const sanitizedQuery = await buildSanitizedQueryFromArgs(args, schema, accountability);
-			const data = toArray(args.data);
-
-			if (isSingleton) {
-				if (Array.isArray(args.data)) {
-					throw new InvalidPayloadError({ reason: 'Invalid data payload, object exptected' });
-				}
-
-				await itemsService.upsertSingleton(args.data);
-
-				const item = await itemsService.readSingleton(sanitizedQuery);
-
-				return {
-					type: 'text',
-					data: item || null,
-				};
-			}
-
 			const savedKeys = await itemsService.createMany(data);
-
 			const result = await itemsService.readMany(savedKeys, sanitizedQuery);
 
 			return {
@@ -179,65 +219,7 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 		if (args.action === 'update') {
 			const sanitizedQuery = await buildSanitizedQueryFromArgs(args, schema, accountability);
 			const collectionIsVersioned = await collectionHasVersioning(args.collection);
-			const needsVersionRouting = collectionIsVersioned || hasDraftVersionHint(args, context, schema);
-
-			if (isSingleton) {
-				if (Array.isArray(args.data)) {
-					throw new InvalidPayloadError({ reason: 'Invalid data payload, object expected' });
-				}
-
-				if (needsVersionRouting) {
-					const primaryKeyField = getPrimaryKeyField(schema, args.collection);
-					const singleton = await itemsService.readSingleton({ fields: [primaryKeyField] });
-					const singletonKey = singleton?.[primaryKeyField];
-
-					if (singletonKey === undefined || singletonKey === null) {
-						if (collectionIsVersioned) {
-							throw new InvalidPayloadError({
-								reason: formatVersioningRefusal(
-									ITEM_TOOL_REFUSAL.NO_PUBLISHED_SINGLETON,
-									'Versioned singleton has no published row to version.',
-								),
-							});
-						}
-
-						await itemsService.upsertSingleton(args.data);
-
-						const item = await itemsService.readSingleton(sanitizedQuery);
-
-						return {
-							type: 'text',
-							data: item || null,
-						};
-					}
-
-					const result = await updateWithVersionRouting({
-						args,
-						schema,
-						accountability,
-						context,
-						sanitizedQuery,
-						itemsService,
-						collectionHasVersioning,
-						updates: [{ key: singletonKey as PrimaryKey, data: args.data }],
-						isSingleton,
-					});
-
-					return {
-						type: 'text',
-						data: result[0] ?? null,
-					};
-				}
-
-				await itemsService.upsertSingleton(args.data);
-
-				const item = await itemsService.readSingleton(sanitizedQuery);
-
-				return {
-					type: 'text',
-					data: item || null,
-				};
-			}
+			const needsVersionRouting = collectionIsVersioned || hasDraftVersionHint(args, context, schema, false);
 
 			if (needsVersionRouting) {
 				const updates = getKeyedUpdates(args, getPrimaryKeyField(schema, args.collection));
@@ -255,6 +237,8 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 					context,
 					sanitizedQuery,
 					itemsService,
+					versionsService,
+					readParent,
 					collectionHasVersioning,
 					updates,
 					isSingleton,
@@ -285,7 +269,7 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 		}
 
 		if (args.action === 'delete') {
-			if (hasDraftVersionHint(args, context, schema)) {
+			if (await deletesFromDraftPage(args, context, schema, collectionHasVersioning, readParent)) {
 				throw new InvalidPayloadError({
 					reason: formatVersioningRefusal(
 						WRITE_TARGET_REFUSAL.VERSIONING_REQUIRED,
@@ -306,6 +290,33 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 	},
 });
 
+type ParentReader = (parent: ParentRef, fields: string[]) => Promise<Item | null>;
+
+/**
+ * Reads a parent at its version to find where a child sits. A parent without that version yet reads as
+ * published, since an unsaved draft equals published; the version is only created when something is saved.
+ */
+function createParentReader(
+	versionsService: VersionsService,
+	schema: SchemaOverview,
+	accountability: Accountability | undefined,
+): ParentReader {
+	return async (parent, fields) => {
+		const versionId = await findVersionId(versionsService, {
+			collection: parent.collection,
+			item: parent.key,
+			versionKey: parent.versionKey,
+		});
+
+		const parentService = new ItemsService(parent.collection, { schema, accountability });
+
+		return parentService.readOne(
+			parent.key,
+			versionId === null ? { fields } : { fields, version: parent.versionKey, versionRaw: false },
+		);
+	};
+}
+
 async function updateWithVersionRouting({
 	args,
 	schema,
@@ -313,6 +324,8 @@ async function updateWithVersionRouting({
 	context,
 	sanitizedQuery,
 	itemsService,
+	versionsService,
+	readParent,
 	collectionHasVersioning,
 	updates,
 	isSingleton,
@@ -323,15 +336,15 @@ async function updateWithVersionRouting({
 	context: ChatContext | undefined;
 	sanitizedQuery: Record<string, any>;
 	itemsService: ItemsService;
+	versionsService: VersionsService;
+	readParent: ParentReader;
 	collectionHasVersioning: (collection: string) => Promise<boolean>;
 	updates: { key: PrimaryKey; data: Item }[];
 	isSingleton: boolean;
 }) {
-	const versionsService = new VersionsService({ schema, accountability });
 	const results: unknown[] = [];
-	const deferredReads: Array<{ index: number; key: PrimaryKey; parent: ParentRef; relation: ParentRelation }> = [];
-	const parentBatches = new Map<string, { collection: string; item: PrimaryKey; versionKey: string; payload: Item }>();
-	const identityFields = getSchemaPrimaryKeyFields(schema);
+	const deferredReads: Array<{ index: number; parent: ParentRef; path: ParentHop[] }> = [];
+	const pkField = getPrimaryKeyField(schema, args.collection);
 
 	for (const update of updates) {
 		const target = await resolveWriteTarget({
@@ -339,28 +352,22 @@ async function updateWithVersionRouting({
 			target: { collection: args.collection, key: update.key },
 			hint: getVersionHint(args, update.key, context),
 			collectionHasVersioning,
-			readParent: async (parent, fields) => {
-				// Materialize the version row before reading. ItemsService.readOne with `version`
-				// throws 403 when no directus_versions row exists for that (collection, item, key).
-				// Phase 2 will teach handleVersion to fall back to published.
-				await ensureVersionId(versionsService, {
-					collection: parent.collection,
-					item: parent.key,
-					versionKey: parent.versionKey,
-				});
-
-				const parentService = new ItemsService(parent.collection, { schema, accountability });
-
-				return parentService.readOne(parent.key, {
-					fields,
-					version: parent.versionKey,
-					versionRaw: false,
-				});
-			},
+			readParent,
 		});
 
 		if (target.kind === 'refuse') {
 			throw new InvalidPayloadError({ reason: formatVersioningRefusal(target.token, target.message) });
+		}
+
+		const conflict = findIdentityConflict(target, update.data, update.key, pkField);
+
+		if (conflict) {
+			throw new InvalidPayloadError({
+				reason: formatVersioningRefusal(
+					WRITE_TARGET_REFUSAL.IDENTITY_CONFLICT,
+					`"${conflict}" can't be changed here; it decides which item the edit belongs to.`,
+				),
+			});
 		}
 
 		if (target.kind === 'published') {
@@ -378,13 +385,7 @@ async function updateWithVersionRouting({
 		const payload = buildPayload(target, update.data, update.key);
 
 		if (target.kind === 'item-version') {
-			const versionId = await ensureVersionId(versionsService, {
-				collection: target.collection,
-				item: target.key,
-				versionKey: target.versionKey,
-			});
-
-			await saveToVersion(versionsService, versionId, payload, schema);
+			await saveToVersion(versionsService, target, payload);
 
 			const readQuery = {
 				...sanitizedQuery,
@@ -403,33 +404,14 @@ async function updateWithVersionRouting({
 			continue;
 		}
 
-		const batchKey = `${target.parent.collection}:${target.parent.key}:${target.parent.versionKey}`;
-		const batch = parentBatches.get(batchKey);
+		await saveToVersion(
+			versionsService,
+			{ collection: target.parent.collection, key: target.parent.key, versionKey: target.parent.versionKey },
+			payload,
+		);
 
-		if (batch) {
-			mergeNestedRelationDeltaInto(batch.payload, payload, { identityFields });
-		} else {
-			parentBatches.set(batchKey, {
-				collection: target.parent.collection,
-				item: target.parent.key,
-				versionKey: target.parent.versionKey,
-				payload,
-			});
-		}
-
-		deferredReads.push({
-			index: results.length,
-			key: update.key,
-			parent: target.parent,
-			relation: target.relation,
-		});
-
+		deferredReads.push({ index: results.length, parent: target.parent, path: target.path });
 		results.push(null);
-	}
-
-	for (const batch of parentBatches.values()) {
-		const versionId = await ensureVersionId(versionsService, batch);
-		await saveToVersion(versionsService, versionId, batch.payload, schema);
 	}
 
 	// Child rows don't get their own directus_versions entries when edits route through
@@ -439,23 +421,22 @@ async function updateWithVersionRouting({
 	// reflects draft edits accumulated across earlier turns, not just this call.
 	for (const deferred of deferredReads) {
 		const parentService = new ItemsService(deferred.parent.collection, { schema, accountability });
+		const lastHop = deferred.path[deferred.path.length - 1]!;
 
 		const requestedFields =
 			Array.isArray(sanitizedQuery['fields']) && sanitizedQuery['fields'].length ? sanitizedQuery['fields'] : ['*'];
 
 		const childFields = requestedFields.includes('*')
 			? requestedFields
-			: Array.from(new Set([deferred.relation.childPkField, ...requestedFields]));
+			: Array.from(new Set([lastHop.relation.childPkField, ...requestedFields]));
 
 		const parentItem = await parentService.readOne(deferred.parent.key, {
-			fields: prefixChildFields(deferred.relation, childFields),
+			fields: prefixPathFields(deferred.path, childFields),
 			version: deferred.parent.versionKey,
 			versionRaw: false,
 		});
 
-		results[deferred.index] = parentItem
-			? findParentInitialValue(deferred.relation, parentItem, args.collection, deferred.key)
-			: null;
+		results[deferred.index] = parentItem ? findPathInitialValue(deferred.path, parentItem) : null;
 	}
 
 	return results;
@@ -511,21 +492,17 @@ function getContextPage(context: ChatContext | undefined) {
 }
 
 /**
- * Versions keep one change per top-level field, so saving `blocks` again replaces the earlier change.
- * The new change is merged into the stored one first, so earlier draft edits to other rows survive.
+ * Sends only this change; the server merges it into the stored draft while holding the version locked, so
+ * edits others saved in the meantime are kept. The version is created here, on the first save.
  */
-async function saveToVersion(
-	versionsService: VersionsService,
-	versionId: PrimaryKey,
-	payload: Item,
-	schema: SchemaOverview,
-) {
-	const version = await versionsService.readOne(versionId);
-	const existing = pick(structuredClone(version['delta'] ?? {}), Object.keys(payload));
+async function saveToVersion(versionsService: VersionsService, target: ParentRef, payload: Item) {
+	const versionId = await ensureVersionId(versionsService, {
+		collection: target.collection,
+		item: target.key,
+		versionKey: target.versionKey,
+	});
 
-	mergeNestedRelationDeltaInto(existing, payload, { identityFields: getSchemaPrimaryKeyFields(schema) });
-
-	await versionsService.save(versionId, existing);
+	await versionsService.save(versionId, payload, { mergeChanges: true });
 }
 
 function getVersionHint(args: ItemsArgs, key: PrimaryKey, context: ChatContext | undefined) {
@@ -559,12 +536,20 @@ function getVersionHint(args: ItemsArgs, key: PrimaryKey, context: ChatContext |
 	};
 }
 
-function hasDraftVersionHint(args: ItemsArgs, context: ChatContext | undefined, schema: SchemaOverview) {
+/** Whether an update may belong to a draft: then it's routed, and refused rather than written live if it can't be placed */
+function hasDraftVersionHint(
+	args: ItemsArgs,
+	context: ChatContext | undefined,
+	schema: SchemaOverview,
+	isSingleton: boolean,
+) {
 	if (isDraftVersionKey(args.query?.version)) return true;
 
 	const page = getContextPage(context);
 
 	if (page?.collection === args.collection && isDraftVersionKey(page.version)) {
+		if (isSingleton) return true;
+
 		const pkField = getPrimaryKeyField(schema, args.collection);
 		const pageItemStr = String(page.item);
 
@@ -578,7 +563,7 @@ function hasDraftVersionHint(args: ItemsArgs, context: ChatContext | undefined, 
 	if (
 		page?.collection &&
 		isDraftVersionKey(page.version) &&
-		hasParentRelationPath(schema, page.collection, args.collection)
+		findParentRelationPaths(schema, page.collection, args.collection).length > 0
 	) {
 		return true;
 	}
@@ -594,12 +579,105 @@ function hasDraftVersionHint(args: ItemsArgs, context: ChatContext | undefined, 
 	);
 }
 
-function isDraftVersionKey(versionKey: string | null | undefined) {
-	return Boolean(versionKey && !isPublishedVersionKey(versionKey));
+/** The draft page open in the editor, when its collection is versioned */
+async function getDraftPage(
+	context: ChatContext | undefined,
+	collectionHasVersioning: (collection: string) => Promise<boolean>,
+) {
+	const page = getContextPage(context);
+	if (!page?.collection || page.item === undefined || !isDraftVersionKey(page.version)) return null;
+	if (!(await collectionHasVersioning(page.collection))) return null;
+
+	return { collection: page.collection, item: page.item as PrimaryKey, version: page.version! };
 }
 
-function hasParentRelationPath(schema: SchemaOverview, parentCollection: string, targetCollection: string) {
-	return findParentRelationCandidates(schema, parentCollection, targetCollection).length > 0;
+/** Whether an item sits on the draft page (the page itself, or anywhere below it) */
+async function isOnDraftPage(
+	target: { collection: string; key: PrimaryKey },
+	page: { collection: string; item: PrimaryKey; version: string },
+	schema: SchemaOverview,
+	collectionHasVersioning: (collection: string) => Promise<boolean>,
+	readParent: ParentReader,
+) {
+	if (target.collection === page.collection) return String(target.key) === String(page.item);
+	if (findParentRelationPaths(schema, page.collection, target.collection).length === 0) return false;
+
+	const resolved = await resolveWriteTarget({
+		schema,
+		target,
+		hint: { page: { collection: page.collection, item: page.item, version: page.version } },
+		collectionHasVersioning: async (collection) =>
+			collection === target.collection ? false : collectionHasVersioning(collection),
+		readParent,
+	});
+
+	return resolved.kind === 'parent-version';
+}
+
+/** Deletes are refused only for items of the draft page: the page, its blocks, or a draft element */
+async function deletesFromDraftPage(
+	args: ItemsArgs,
+	context: ChatContext | undefined,
+	schema: SchemaOverview,
+	collectionHasVersioning: (collection: string) => Promise<boolean>,
+	readParent: ParentReader,
+) {
+	const keys = args.keys ?? [];
+
+	const attachedDraft = context?.attachments?.some(
+		(attachment) =>
+			attachment.type === 'visual-element' &&
+			attachment.data.collection === args.collection &&
+			keys.some((key) => String(key) === String(attachment.data.item)) &&
+			(isDraftVersionKey(attachment.data.version) || isDraftVersionKey(attachment.data.parent?.version)),
+	);
+
+	if (attachedDraft) return true;
+
+	const page = await getDraftPage(context, collectionHasVersioning);
+	if (!page) return false;
+
+	for (const key of keys) {
+		const target = { collection: args.collection, key };
+		if (await isOnDraftPage(target, page, schema, collectionHasVersioning, readParent)) return true;
+	}
+
+	return false;
+}
+
+/** Creates are refused only when they'd attach to the draft page or one of its blocks through a foreign key */
+async function createsUnderDraftPage(
+	data: Item[],
+	collection: string,
+	context: ChatContext | undefined,
+	schema: SchemaOverview,
+	collectionHasVersioning: (collection: string) => Promise<boolean>,
+	readParent: ParentReader,
+) {
+	const page = await getDraftPage(context, collectionHasVersioning);
+	if (!page) return false;
+
+	const foreignKeys = schema.relations.filter(
+		(relation) => relation.collection === collection && relation.related_collection,
+	);
+
+	for (const row of data) {
+		for (const relation of foreignKeys) {
+			const value = row[relation.field];
+			const relatedPk = getPrimaryKeyField(schema, relation.related_collection!);
+			const key = isObject(value) ? (value as Item)[relatedPk] : value;
+			if (key === undefined || key === null || isObject(key)) continue;
+
+			const target = { collection: relation.related_collection!, key: key as PrimaryKey };
+			if (await isOnDraftPage(target, page, schema, collectionHasVersioning, readParent)) return true;
+		}
+	}
+
+	return false;
+}
+
+function isDraftVersionKey(versionKey: string | null | undefined) {
+	return Boolean(versionKey && !isPublishedVersionKey(versionKey));
 }
 
 function formatVersioningRefusal(token: string, message: string) {

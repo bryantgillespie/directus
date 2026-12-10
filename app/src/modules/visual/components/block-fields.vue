@@ -112,6 +112,31 @@ watch(
 	{ immediate: true },
 );
 
+/** Your unsaved edits on each draft of this block, kept apart so switching drafts doesn't carry them over */
+const stashed = new Map<string, Record<string, any>>();
+
+// Runs before the room is switched, so joining the other draft's room doesn't bring this draft's typing along.
+// A published view that saves to a draft not created yet has no room; its first save creating it isn't a switch.
+watch(
+	() => [scope, collab] as const,
+	([next], [previous, hadRoom]) => {
+		if (next === previous || (previous == null && !hadRoom)) return;
+
+		const stashKey = (draft: PrimaryKey | null) => `${collection}:${primaryKey}:${draft ?? ''}`;
+		const local = Object.fromEntries(Object.entries(edits.value).filter(([key]) => localFields.has(key)));
+
+		if (Object.keys(local).length > 0) stashed.set(stashKey(previous), local);
+
+		const restored = stashed.get(stashKey(next)) ?? {};
+		stashed.delete(stashKey(next));
+
+		localFields.clear();
+		for (const key of Object.keys(restored)) localFields.add(key);
+		edits.value = restored;
+		load(true);
+	},
+);
+
 watch(edits, (changes) => emit('preview', changes), { deep: true });
 
 // Starts over from the saved values, but not for saves elsewhere like a reorder or another block

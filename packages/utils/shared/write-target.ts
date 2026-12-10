@@ -1,6 +1,5 @@
 import { isPublishedVersionKey } from '@directus/constants';
 import type { Item, PrimaryKey, Relation, RelationMeta, SchemaOverview } from '@directus/types';
-import { isDetailedUpdateSyntax } from './is-detailed-update-syntax.js';
 import { isObject } from './is-object.js';
 
 type RelationWithOneField = Relation & { meta: RelationMeta & { one_field: string } };
@@ -15,7 +14,12 @@ export const WRITE_TARGET_REFUSAL = {
 	MULTI_RELATION: 'MULTI_RELATION',
 	RELATED_NOT_FOUND: 'RELATED_ITEM_NOT_FOUND',
 	STALE_ATTACHMENT: 'STALE_ATTACHMENT',
+	VERSION_CONFLICT: 'VERSION_CONFLICT',
+	IDENTITY_CONFLICT: 'IDENTITY_CONFLICT',
 } as const;
+
+/** How many relations deep a block may sit under its page, e.g. page → section → column → card */
+const MAX_PATH_DEPTH = 4;
 
 export type WriteTargetRefusalToken = (typeof WRITE_TARGET_REFUSAL)[keyof typeof WRITE_TARGET_REFUSAL];
 
@@ -54,7 +58,7 @@ export type VersionHint = {
 };
 
 export type ParentRelation =
-	| { kind: 'o2m'; parentField: string; childPkField: string }
+	| { kind: 'o2m'; parentField: string; childPkField: string; foreignKeyField?: string }
 	| {
 			kind: 'm2m';
 			parentField: string;
@@ -79,16 +83,26 @@ export type ParentRelation =
 export type WriteTarget =
 	| { kind: 'published'; collection: string; key: PrimaryKey }
 	| { kind: 'item-version'; collection: string; key: PrimaryKey; versionKey: string }
-	| { kind: 'parent-version'; parent: ParentRef; relation: ParentRelation; parentItem: Item };
+	| {
+			kind: 'parent-version';
+			parent: ParentRef;
+			/** The relations from the parent down to the target, one per level; the last one holds the target */
+			path: ParentHop[];
+			/** The last relation in `path` */
+			relation: ParentRelation;
+			parentItem: Item;
+	  };
+
+/** One level from an item down to a child: the relation, and the child it reaches */
+export type ParentHop = { relation: ParentRelation; collection: string; key: PrimaryKey };
+
+/** A relation candidate on a path, with the collection it leads to */
+export type PathCandidate = ParentRelationCandidate & { collection: string };
 
 export type ResolveResult = WriteTarget | { kind: 'refuse'; token: WriteTargetRefusalToken; message: string };
 
-export type MergeNestedRelationDeltaOptions = {
-	identityFields?: Iterable<string>;
-};
-
 export type ParentRelationCandidate =
-	| { kind: 'o2m'; parentField: string; childPkField: string }
+	| { kind: 'o2m'; parentField: string; childPkField: string; foreignKeyField?: string }
 	| {
 			kind: 'm2m';
 			parentField: string;
@@ -116,6 +130,23 @@ export async function resolveWriteTarget(input: {
 	readParent: (ref: ParentRef, fields: string[]) => Promise<Item | null>;
 }): Promise<ResolveResult> {
 	const hint = input.hint ?? {};
+	const binding = getDraftBinding(hint);
+
+	// A collection without versioning has no draft to bind to, whatever the hint says
+	const bound =
+		binding !== null &&
+		isBoundTo(input.schema, binding, input.target) &&
+		(await input.collectionHasVersioning(binding.collection));
+
+	// The draft open in the editor decides where its page and blocks are saved; asking for another version
+	// (e.g. published) would change content the user is only drafting
+	if (bound && hint.explicitVersion && hint.explicitVersion !== binding.versionKey) {
+		return refuse(
+			WRITE_TARGET_REFUSAL.VERSION_CONFLICT,
+			`This item is part of the "${binding.versionKey}" version open in the editor; it can't be saved to "${hint.explicitVersion}".`,
+		);
+	}
+
 	const versionKey = resolveVersionKey(hint);
 	const targetIsVersioned = await input.collectionHasVersioning(input.target.collection);
 
@@ -151,26 +182,34 @@ export async function resolveWriteTarget(input: {
 	const parentIsVersioned = await input.collectionHasVersioning(parent.collection);
 
 	if (!parentIsVersioned || isPublishedVersionKey(parent.versionKey)) {
+		if (bound) {
+			return refuse(
+				WRITE_TARGET_REFUSAL.VERSIONING_REQUIRED,
+				'This item is part of a draft open in the editor, so it is not saved to the published item.',
+			);
+		}
+
 		return { kind: 'published', collection: input.target.collection, key: input.target.key };
 	}
 
-	const candidates = findParentRelationCandidates(input.schema, parent.collection, input.target.collection);
+	const paths = findParentRelationPaths(input.schema, parent.collection, input.target.collection);
 
-	if (candidates.length === 0) {
+	if (paths.length === 0) {
 		return refuse(
 			WRITE_TARGET_REFUSAL.NO_PARENT_PATH,
 			'No relation path exists from the parent item to this target item.',
 		);
 	}
 
-	const matches: { relation: ParentRelation; parentItem: Item }[] = [];
+	const matches: { path: ParentHop[]; parentItem: Item }[] = [];
 
-	for (const candidate of candidates) {
-		const parentItem = await input.readParent(parent, getParentReadFields(candidate));
+	for (const candidates of paths) {
+		const parentItem = await input.readParent(parent, getPathReadFields(input.schema, candidates));
 		if (!parentItem) continue;
 
-		const relation = findTargetInParentItem(candidate, parentItem, input.target.collection, input.target.key);
-		if (relation) matches.push({ relation, parentItem });
+		for (const path of findTargetInPath(candidates, parentItem, input.target.collection, input.target.key)) {
+			matches.push({ path, parentItem });
+		}
 	}
 
 	if (matches.length > 1) {
@@ -188,22 +227,65 @@ export async function resolveWriteTarget(input: {
 	}
 
 	const winner = matches[0]!;
-	return { kind: 'parent-version', parent, relation: winner.relation, parentItem: winner.parentItem };
+
+	return {
+		kind: 'parent-version',
+		parent,
+		path: winner.path,
+		relation: winner.path[winner.path.length - 1]!.relation,
+		parentItem: winner.parentItem,
+	};
 }
 
-export function buildPayload(target: WriteTarget, edits: Item, childPk: PrimaryKey): Item {
-	if (target.kind !== 'parent-version') return edits;
+/**
+ * Edits that would change which row they land on: a different primary key, or (for O2M children) a different
+ * parent. The payload is built from the verified target, so these are refused instead of silently dropped.
+ */
+export function findIdentityConflict(
+	target: WriteTarget,
+	edits: Item,
+	childPk: PrimaryKey,
+	pkField: string,
+): string | null {
+	if (pkField in edits && !sameKey(edits[pkField], childPk)) return pkField;
+
+	if (target.kind !== 'parent-version') return null;
 
 	const relation = target.relation;
 
+	if (relation.childPkField in edits && !sameKey(edits[relation.childPkField], childPk)) return relation.childPkField;
+
+	if (relation.kind === 'o2m' && relation.foreignKeyField && relation.foreignKeyField in edits) {
+		return relation.foreignKeyField;
+	}
+
+	return null;
+}
+
+/** Nests the edits under each relation from the parent down, with every identity taken from the verified path */
+export function buildPayload(target: WriteTarget, edits: Item, childPk: PrimaryKey): Item {
+	if (target.kind !== 'parent-version') return edits;
+
+	const path = target.path;
+	let payload: Item = {};
+
+	for (let i = path.length - 1; i >= 0; i--) {
+		const hop = path[i]!;
+
+		const item: Item =
+			i === path.length - 1
+				? { ...edits, [hop.relation.childPkField]: childPk }
+				: { ...payload, [hop.relation.childPkField]: hop.key };
+
+		payload = wrapInRelation(hop.relation, item);
+	}
+
+	return payload;
+}
+
+function wrapInRelation(relation: ParentRelation, item: Item): Item {
 	if (relation.kind === 'o2m') {
-		return {
-			[relation.parentField]: {
-				create: [],
-				update: [{ [relation.childPkField]: childPk, ...edits }],
-				delete: [],
-			},
-		};
+		return { [relation.parentField]: { create: [], update: [item], delete: [] } };
 	}
 
 	if (relation.kind === 'm2m') {
@@ -213,7 +295,7 @@ export function buildPayload(target: WriteTarget, edits: Item, childPk: PrimaryK
 				update: [
 					{
 						[relation.junctionPkField]: relation.junctionItem[relation.junctionPkField],
-						[relation.junctionField]: { [relation.childPkField]: childPk, ...edits },
+						[relation.junctionField]: item,
 					},
 				],
 				delete: [],
@@ -229,7 +311,7 @@ export function buildPayload(target: WriteTarget, edits: Item, childPk: PrimaryK
 					{
 						[relation.junctionPkField]: relation.junctionItem[relation.junctionPkField],
 						[relation.collectionField]: relation.junctionItem[relation.collectionField],
-						[relation.junctionField]: { [relation.childPkField]: childPk, ...edits },
+						[relation.junctionField]: item,
 					},
 				],
 				delete: [],
@@ -237,198 +319,42 @@ export function buildPayload(target: WriteTarget, edits: Item, childPk: PrimaryK
 		};
 	}
 
-	return {
-		[relation.parentField]: { [relation.childPkField]: childPk, ...edits },
-	};
+	return { [relation.parentField]: item };
 }
 
-export function mergeNestedRelationDeltaInto(
-	target: Item,
-	source: Item,
-	options: MergeNestedRelationDeltaOptions = {},
-): Item {
-	const identityFields = normalizeIdentityFields(options.identityFields);
+/** The draft the editor has open for a page (or an attached element's parent), if any */
+function getDraftBinding(hint: VersionHint): (ParentRef & { versionKey: string }) | null {
+	const attachmentParent = hint.attachment?.parent;
 
-	for (const [field, incoming] of Object.entries(source)) {
-		const existing = target[field];
-
-		if (isDetailedUpdateSyntax(existing) && isDetailedUpdateSyntax(incoming)) {
-			target[field] = reconcileDetailedUpdate(existing, incoming, identityFields);
-
-			continue;
-		}
-
-		// Same-identity plain objects (e.g. m2o relation rewrites) accumulate field-by-field
-		// instead of overwriting, so successive autosaves don't drop earlier draft edits.
-		if (hasSameUpdateIdentity(existing, incoming, identityFields)) {
-			target[field] = mergeUpdateEntry(existing, incoming, identityFields);
-			continue;
-		}
-
-		target[field] = incoming;
+	if (attachmentParent?.versionKey && !isPublishedVersionKey(attachmentParent.versionKey)) {
+		return {
+			collection: attachmentParent.collection,
+			key: attachmentParent.key,
+			versionKey: attachmentParent.versionKey,
+		};
 	}
 
-	return target;
-}
+	const attachment = hint.attachment;
 
-export function getSchemaPrimaryKeyFields(schema: SchemaOverview): string[] {
-	const fields = new Set<string>();
-
-	for (const [name, collection] of Object.entries(schema.collections)) {
-		// System keys like directus_collections' `collection` would match the M2A collection field on every junction row
-		if (name.startsWith('directus_')) continue;
-		if (collection?.primary) fields.add(collection.primary);
-	}
-
-	return normalizeIdentityFields(fields);
-}
-
-function normalizeIdentityFields(fields: Iterable<string> | undefined): string[] {
-	const normalized = new Set<string>();
-
-	for (const field of fields ?? []) {
-		if (field) normalized.add(field);
-	}
-
-	normalized.add('id');
-
-	return [...normalized].sort((left, right) => {
-		if (left === 'id') return 1;
-		if (right === 'id') return -1;
-		return 0;
-	});
-}
-
-function reconcileDetailedUpdate(
-	existing: { create: unknown[]; update: unknown[]; delete: unknown[] },
-	incoming: { create: unknown[]; update: unknown[]; delete: unknown[] },
-	identityFields: string[],
-): { create: unknown[]; update: unknown[]; delete: unknown[] } {
-	// Incoming wins across buckets: a later delete supersedes earlier create/update for
-	// the same identity, and a later create/update supersedes an earlier delete.
-	const incomingDeleteIds = collectScalarIdentities(incoming.delete);
-	const incomingMutateIds = collectEntryIdentities([incoming.create, incoming.update], identityFields);
-
-	return {
-		create: [
-			...existing.create.filter((entry) => !entryMatchesIdentity(entry, identityFields, incomingDeleteIds)),
-			...incoming.create,
-		],
-		update: mergeDetailedUpdateEntries(
-			existing.update.filter((entry) => !entryMatchesIdentity(entry, identityFields, incomingDeleteIds)),
-			incoming.update,
-			identityFields,
-		),
-		delete: [
-			...existing.delete.filter((value) => {
-				const id = scalarIdentity(value);
-				return id === undefined || !incomingMutateIds.has(id);
-			}),
-			...incoming.delete,
-		],
-	};
-}
-
-function collectScalarIdentities(values: unknown[]): Set<string> {
-	const ids = new Set<string>();
-
-	for (const value of values) {
-		const id = scalarIdentity(value);
-		if (id !== undefined) ids.add(id);
-	}
-
-	return ids;
-}
-
-function collectEntryIdentities(buckets: unknown[][], identityFields: string[]): Set<string> {
-	const ids = new Set<string>();
-
-	for (const bucket of buckets) {
-		for (const entry of bucket) {
-			if (!isObject(entry)) continue;
-
-			for (const field of identityFields) {
-				const value = entry[field];
-				if (value !== null && value !== undefined) ids.add(String(value));
-			}
+	if (attachment?.collection && attachment.item !== undefined && attachment.version) {
+		if (!isPublishedVersionKey(attachment.version)) {
+			return { collection: attachment.collection, key: attachment.item, versionKey: attachment.version };
 		}
 	}
 
-	return ids;
-}
+	const page = hint.page;
 
-function entryMatchesIdentity(entry: unknown, identityFields: string[], ids: Set<string>): boolean {
-	if (ids.size === 0 || !isObject(entry)) return false;
-
-	for (const field of identityFields) {
-		const value = entry[field];
-		if (value === null || value === undefined) continue;
-		if (ids.has(String(value))) return true;
+	if (page?.collection && page.item !== undefined && page.version && !isPublishedVersionKey(page.version)) {
+		return { collection: page.collection, key: page.item, versionKey: page.version };
 	}
 
-	return false;
+	return null;
 }
 
-function scalarIdentity(value: unknown): string | undefined {
-	if (value === null || value === undefined) return undefined;
-	if (typeof value === 'object') return undefined;
-	return String(value);
-}
-
-function mergeDetailedUpdateEntries(existing: unknown[], incoming: unknown[], identityFields: string[]): unknown[] {
-	const merged = [...existing];
-
-	for (const incomingEntry of incoming) {
-		const existingIndex = merged.findIndex((existingEntry) =>
-			hasSameUpdateIdentity(existingEntry, incomingEntry, identityFields),
-		);
-
-		if (existingIndex === -1) {
-			merged.push(incomingEntry);
-			continue;
-		}
-
-		merged[existingIndex] = mergeUpdateEntry(merged[existingIndex], incomingEntry, identityFields);
-	}
-
-	return merged;
-}
-
-function mergeUpdateEntry(existing: unknown, incoming: unknown, identityFields: string[]): unknown {
-	if (!isObject(existing) || !isObject(incoming)) return incoming;
-
-	const merged: Item = { ...existing, ...incoming };
-
-	for (const [field, incomingValue] of Object.entries(incoming)) {
-		const existingValue = existing[field];
-
-		if (hasSameUpdateIdentity(existingValue, incomingValue, identityFields)) {
-			merged[field] = mergeUpdateEntry(existingValue, incomingValue, identityFields);
-		}
-	}
-
-	return merged;
-}
-
-function hasSameUpdateIdentity(existing: unknown, incoming: unknown, identityFields: string[]): boolean {
-	if (!isObject(existing) || !isObject(incoming)) return false;
-
-	for (const field of identityFields) {
-		const existingId = getUpdateIdentity(existing, field);
-		const incomingId = getUpdateIdentity(incoming, field);
-
-		if (existingId === undefined || incomingId === undefined) continue;
-		if (String(existingId) === String(incomingId)) return true;
-	}
-
-	return false;
-}
-
-function getUpdateIdentity(value: Item, field: string): unknown {
-	const id = value[field];
-	if (id === null) return undefined;
-
-	return id;
+/** Whether the target is the bound item itself or a collection that can sit under it */
+function isBoundTo(schema: SchemaOverview, binding: ParentRef, target: { collection: string; key: PrimaryKey }) {
+	if (binding.collection === target.collection) return sameKey(binding.key, target.key);
+	return findParentRelationPaths(schema, binding.collection, target.collection).length > 0;
 }
 
 function resolveVersionKey(hint: VersionHint): string | undefined {
@@ -483,6 +409,7 @@ export function findParentRelationCandidates(
 				kind: 'o2m',
 				parentField: relation.meta.one_field,
 				childPkField: primaryKeyField(schema, targetCollection),
+				foreignKeyField: relation.field,
 			});
 
 			continue;
@@ -530,6 +457,176 @@ export function findParentRelationCandidates(
 	}
 
 	return candidates;
+}
+
+/**
+ * Every chain of relations from a parent down to a target collection, up to a few levels deep, e.g.
+ * pages → blocks (M2A) → block_columns (O2M) → block_cards (O2M). Levels in between go through lists the
+ * parent owns (O2M and M2A); the last level may be any relation, as with a single level.
+ */
+export function findParentRelationPaths(
+	schema: SchemaOverview,
+	parentCollection: string,
+	targetCollection: string,
+	maxDepth: number = MAX_PATH_DEPTH,
+): PathCandidate[][] {
+	const paths: PathCandidate[][] = [];
+
+	const walk = (collection: string, trail: PathCandidate[], seen: Set<string>) => {
+		for (const candidate of findParentRelationCandidates(schema, collection, targetCollection)) {
+			paths.push([...trail, { ...candidate, collection: targetCollection }]);
+		}
+
+		if (trail.length + 1 >= maxDepth) return;
+
+		for (const child of getOwnedChildCollections(schema, collection)) {
+			if (seen.has(child) || child === targetCollection) continue;
+
+			for (const candidate of findParentRelationCandidates(schema, collection, child)) {
+				if (candidate.kind !== 'o2m' && candidate.kind !== 'm2a') continue;
+				walk(child, [...trail, { ...candidate, collection: child }], new Set([...seen, child]));
+			}
+		}
+	};
+
+	walk(parentCollection, [], new Set([parentCollection]));
+
+	return paths;
+}
+
+/** Collections whose rows sit in a list the parent owns: O2M children and M2A blocks */
+function getOwnedChildCollections(schema: SchemaOverview, parentCollection: string): string[] {
+	const children = new Set<string>();
+
+	for (const relation of schema.relations) {
+		if (relation.related_collection === parentCollection && relation.meta?.one_field && !relation.meta.junction_field) {
+			children.add(relation.collection);
+		}
+
+		if (isParentJunctionRelation(relation, parentCollection)) {
+			const partner = schema.relations.find(
+				(candidate) => candidate.collection === relation.collection && candidate.field === relation.meta.junction_field,
+			);
+
+			for (const allowed of partner?.meta?.one_allowed_collections ?? []) children.add(allowed);
+		}
+	}
+
+	return [...children];
+}
+
+/** Fields to read on the parent to find the target through a path: each level's identity, then the target's */
+function getPathReadFields(schema: SchemaOverview, path: PathCandidate[]) {
+	const fields: string[] = [];
+	let prefix = '';
+
+	for (let i = 0; i < path.length - 1; i++) {
+		const hop = path[i]!;
+		const childPk = primaryKeyField(schema, hop.collection);
+
+		if (hop.kind === 'm2a') {
+			fields.push(
+				`${prefix}${hop.parentField}.${hop.junctionPkField}`,
+				`${prefix}${hop.parentField}.${hop.collectionField}`,
+				`${prefix}${hop.parentField}.${hop.junctionField}:${hop.collection}.${childPk}`,
+			);
+
+			prefix += `${hop.parentField}.${hop.junctionField}:${hop.collection}.`;
+		} else {
+			fields.push(`${prefix}${hop.parentField}.${childPk}`);
+			prefix += `${hop.parentField}.`;
+		}
+	}
+
+	return [...fields, ...getParentReadFields(path[path.length - 1]!).map((field) => `${prefix}${field}`)];
+}
+
+/** Every place the target sits along a path in the read parent, each as the hops that reach it */
+function findTargetInPath(
+	path: PathCandidate[],
+	node: Item,
+	targetCollection: string,
+	targetKey: PrimaryKey,
+): ParentHop[][] {
+	const [hop, ...rest] = path;
+	if (!hop) return [];
+
+	const { collection, ...candidate } = hop;
+
+	if (rest.length === 0) {
+		const relation = findTargetInParentItem(candidate, node, targetCollection, targetKey);
+		return relation ? [[{ relation, collection: targetCollection, key: targetKey }]] : [];
+	}
+
+	const rows = node[candidate.parentField];
+	if (!Array.isArray(rows)) return [];
+
+	const found: ParentHop[][] = [];
+
+	for (const row of rows) {
+		if (!isObject(row)) continue;
+
+		let child: unknown = row;
+		let relation: ParentRelation;
+
+		if (candidate.kind === 'm2a') {
+			if (row[candidate.collectionField] !== collection) continue;
+			child = row[candidate.junctionField];
+			relation = { ...candidate, junctionItem: row };
+		} else if (candidate.kind === 'o2m') {
+			relation = candidate;
+		} else {
+			continue;
+		}
+
+		if (!isObject(child)) continue;
+
+		const key = child[relation.childPkField];
+		if (key === null || key === undefined) continue;
+
+		for (const below of findTargetInPath(rest, child, targetCollection, targetKey)) {
+			found.push([{ relation, collection, key: key as PrimaryKey }, ...below]);
+		}
+	}
+
+	return found;
+}
+
+/** Child fields to read back through a resolved path, with each level's identity so the child can be found */
+export function prefixPathFields(path: ParentHop[], childFields: string[]): string[] {
+	const fields: string[] = [];
+	let prefix = '';
+
+	for (let i = 0; i < path.length - 1; i++) {
+		const { relation, collection } = path[i]!;
+
+		if (relation.kind === 'm2a') {
+			fields.push(
+				`${prefix}${relation.parentField}.${relation.collectionField}`,
+				`${prefix}${relation.parentField}.${relation.junctionField}:${collection}.${relation.childPkField}`,
+			);
+
+			prefix += `${relation.parentField}.${relation.junctionField}:${collection}.`;
+		} else {
+			fields.push(`${prefix}${relation.parentField}.${relation.childPkField}`);
+			prefix += `${relation.parentField}.`;
+		}
+	}
+
+	const last = path[path.length - 1]!;
+	return [...fields, ...prefixChildFields(last.relation, childFields).map((field) => `${prefix}${field}`)];
+}
+
+/** The target as read back through a resolved path, or null when it's no longer there */
+export function findPathInitialValue(path: ParentHop[], parentItem: Item): Item | null {
+	let node: Item | null = parentItem;
+
+	for (const hop of path) {
+		if (!node) return null;
+		node = findParentInitialValue(hop.relation, node, hop.collection, hop.key);
+	}
+
+	return node;
 }
 
 function isO2MRelation(
@@ -664,24 +761,6 @@ export function prefixChildFields(relation: ParentRelation, childFields: string[
 	}
 
 	return prefixed;
-}
-
-export function getParentInitialValueFields(relation: ParentRelation): string[] {
-	if (relation.kind === 'm2o') return [`${relation.parentField}.*`];
-	if (relation.kind === 'o2m') return [`${relation.parentField}.*`];
-
-	if (relation.kind === 'm2m') {
-		return [
-			`${relation.parentField}.${relation.junctionPkField}`,
-			`${relation.parentField}.${relation.junctionField}.*`,
-		];
-	}
-
-	return [
-		`${relation.parentField}.${relation.junctionPkField}`,
-		`${relation.parentField}.${relation.collectionField}`,
-		`${relation.parentField}.${relation.junctionField}.*`,
-	];
 }
 
 export function findParentInitialValue(

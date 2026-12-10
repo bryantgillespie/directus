@@ -320,6 +320,18 @@ describe('EditableElement preview', () => {
 		expect(el.textContent).toBe('Original');
 	});
 
+	it("doesn't restore over newer text the site rendered while previewing", () => {
+		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['title'] });
+		el.textContent = 'Original';
+
+		const item = new EditableElement(el);
+		item.preview('Edited');
+		el.firstChild!.nodeValue = 'Saved by someone else';
+		item.preview(undefined);
+
+		expect(el.textContent).toBe('Saved by someone else');
+	});
+
 	it('keeps the previewed text after a save', () => {
 		const el = createEditableElement({ collection: 'articles', item: '1', fields: ['title'] });
 		el.textContent = 'Original';

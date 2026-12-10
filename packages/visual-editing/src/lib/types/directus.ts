@@ -82,7 +82,13 @@ export type PreviewData = {
 export type RowRef = { key: string; row: string };
 
 /** Pointer position, in the site's viewport, of a block type dragged from the editor's palette */
-export type PaletteDragData = { x: number; y: number; keys: string[] } | null;
+export type PaletteDragData = {
+	x: number;
+	y: number;
+	keys: string[];
+	/** The release: the site answers with `paletteDrop` and the spot for this final position */
+	drop?: boolean;
+} | null;
 
 /** Where a block dragged from the palette would land */
 export type PaletteTargetData = { key: string; index: number } | null;
@@ -170,7 +176,8 @@ export type ReceiveAction =
 	| 'duplicateRow'
 	| 'inlineEdit'
 	| 'inlineInput'
-	| 'paletteTarget';
+	| 'paletteTarget'
+	| 'paletteDrop';
 
 export type SendAction =
 	| 'confirm'
@@ -187,4 +194,5 @@ export type SendAction =
 	| 'paletteDrag'
 	| 'listCapabilities'
 	| 'draftRows'
-	| 'presence';
+	| 'presence'
+	| 'commitInlineEdit';

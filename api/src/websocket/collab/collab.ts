@@ -1,6 +1,6 @@
 import { useEnv } from '@directus/env';
 import { ForbiddenError, InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
-import { ClientMessage, ITEM_FOCUS, type WebSocketClient, WS_TYPE } from '@directus/types';
+import { ClientMessage, type Item, ITEM_FOCUS, type WebSocketClient, WS_TYPE } from '@directus/types';
 import { toArray } from '@directus/utils';
 import { difference, intersection, isEmpty, upperFirst } from 'lodash-es';
 import getDatabase from '../../database/index.js';
@@ -9,6 +9,7 @@ import { useLogger } from '../../logger/index.js';
 import { validateItemAccess } from '../../permissions/modules/validate-access/lib/validate-item-access.js';
 import { SettingsService } from '../../services/settings.js';
 import { getSchema } from '../../utils/get-schema.js';
+import { getService } from '../../utils/get-service.js';
 import { isFieldAllowed } from '../../utils/is-field-allowed.js';
 import { type ScheduledJob, scheduleSynchronizedJob } from '../../utils/schedule.js';
 import { getMessageType } from '../utils/message.js';
@@ -146,8 +147,9 @@ export class CollabHandler {
 						event.keys = keys;
 
 						const roomsToUpdate = Object.values(this.roomManager.rooms).filter((room) => {
-							if (room.scope && event.collection === 'directus_versions') {
-								return keys.some((key) => String(key) === room.scope);
+							// A draft-scoped room only follows its draft; a save to the published item isn't what it edits
+							if (room.scope) {
+								return event.collection === 'directus_versions' && keys.some((key) => String(key) === room.scope);
 							}
 
 							// Versioned Rooms
@@ -167,11 +169,27 @@ export class CollabHandler {
 
 						if (roomsToUpdate.length === 0) return;
 
+						// Every block room in a page's draft hears the same save, so the draft is read once for all of them
+						const drafts = new Map<string, Promise<Item | null>>();
+
+						const readDraft = (key: string) => {
+							if (!drafts.has(key)) {
+								drafts.set(
+									key,
+									getSchema()
+										.then((schema) => getService('directus_versions', { schema }).readOne(key))
+										.catch(() => null),
+								);
+							}
+
+							return drafts.get(key)!;
+						};
+
 						await Promise.all(
 							roomsToUpdate.map(async (room) => {
 								let relevantKeys: any[];
 
-								if (room.scope && event.collection === 'directus_versions') {
+								if (room.scope) {
 									relevantKeys = [room.scope];
 								} else if (room.version) {
 									relevantKeys = [room.version];
@@ -182,6 +200,11 @@ export class CollabHandler {
 								}
 
 								const singleKeyedEvent = { ...event, keys: relevantKeys };
+
+								if (room.scope && event.action === 'update') {
+									await room.onScopeSave(await readDraft(room.scope));
+									return;
+								}
 
 								if (event.action === 'delete') {
 									await room.onDeleteHandler(singleKeyedEvent);
@@ -363,6 +386,25 @@ export class CollabHandler {
 				);
 
 				if (!versionAccessAllowed) throw new ForbiddenError();
+			}
+
+			// The draft's typing belongs to the item that owns the draft, so the caller must be able to read that item
+			if (message.scope) {
+				const owner = await getService('directus_versions', { schema, knex: db }).readOne(message.scope, {
+					fields: ['collection', 'item'],
+				});
+
+				const { accessAllowed: ownerAccessAllowed } = await validateItemAccess(
+					{
+						accountability: client.accountability!,
+						action: 'read',
+						collection: owner['collection'],
+						primaryKeys: owner['item'] ? [owner['item']] : [],
+					},
+					{ knex: db, schema },
+				);
+
+				if (!ownerAccessAllowed) throw new ForbiddenError();
 			}
 		} catch {
 			throw new ForbiddenError({

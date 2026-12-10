@@ -1,14 +1,13 @@
-import observeRect from '@reach/observe-rect';
 import { DirectusFrame } from './directus-frame.ts';
 import { EditableList } from './editable-list.ts';
 import { EditableStore } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
+import { RectTracker } from './rect-tracker.ts';
 import { type Axis, type Gap, getAxis, getGaps, getOffsets, nearestGap, type Point } from './row-layout.ts';
 import type { MoveRowData, PaletteDragData, PaletteTargetData, RowLabelsData, RowRef } from './types/index.ts';
 
-type Observer = { observe(): void; unobserve(): void };
-type Tracked = { list: EditableList; row: HTMLElement; observer: Observer };
+type Tracked = { list: EditableList; row: HTMLElement; unobserve: () => void };
 
 type Drag = {
 	list: EditableList;
@@ -21,6 +20,7 @@ type Drag = {
 	previousOpacity: string;
 	scroller: HTMLElement | null;
 	scrollFrame: number | null;
+	stopPolling: () => void;
 };
 
 type PaletteDrag = {
@@ -30,6 +30,7 @@ type PaletteDrag = {
 	listKey: string | null;
 	scroller: HTMLElement | null;
 	scrollFrame: number | null;
+	stopPolling: () => void;
 };
 
 /** A drop the site hasn't re-rendered yet, shown with transforms */
@@ -41,6 +42,8 @@ type Callbacks = {
 	onRemove: (data: RowRef) => void;
 	onDuplicate: (data: RowRef) => void;
 	onPaletteTarget: (data: PaletteTargetData) => void;
+	/** The spot for the release's position, so the editor doesn't drop at one reported a frame earlier */
+	onPaletteDrop?: (data: PaletteTargetData) => void;
 };
 
 /**
@@ -280,9 +283,14 @@ export class BlockOverlay {
 			});
 		};
 
-		// Mutation callbacks run before paint, so the swap from transforms to the real order doesn't flicker
+		// Mutation callbacks run before paint, so the swap from transforms to the real order doesn't flicker.
+		// Any other change to the rows (a collaborator's move or insert) means the dropped order won't show
+		// as such, so the transforms go rather than leave rows drawn out of place.
+		const dropped = ids.join();
+
 		const observer = new MutationObserver(() => {
-			if (list.getRows().map(EditableList.rowId).join() === newRows.join()) clear();
+			const current = list.getRows().map(EditableList.rowId).join();
+			if (current !== dropped) clear();
 		});
 
 		observer.observe(list.element, {
@@ -339,18 +347,14 @@ export class BlockOverlay {
 			if (BlockOverlay.barTarget()?.row === hit.row) BlockOverlay.positionBar(rect);
 		};
 
-		// @ts-expect-error
-		const observer = observeRect(hit.row, update) as Observer;
-		observer.observe();
-
 		frame.style.display = '';
-		update(hit.row.getBoundingClientRect());
+		const unobserve = RectTracker.observe(hit.row, update);
 
-		return { ...hit, observer };
+		return { ...hit, unobserve };
 	}
 
 	private static untrack(tracked: Tracked | null) {
-		tracked?.observer.unobserve();
+		tracked?.unobserve();
 	}
 
 	private static onPointerMove = (event: PointerEvent) => {
@@ -582,6 +586,7 @@ export class BlockOverlay {
 			previousOpacity: row.style.opacity,
 			scroller: scrollParent(list.element),
 			scrollFrame: null,
+			stopPolling: RectTracker.poll(),
 		};
 
 		row.style.opacity = '0.35';
@@ -671,6 +676,7 @@ export class BlockOverlay {
 				listKey: null,
 				scroller: null,
 				scrollFrame: null,
+				stopPolling: RectTracker.poll(),
 			};
 
 			document.documentElement.classList.add(BlockOverlay.DRAGGING_CLASS_NAME);
@@ -681,6 +687,11 @@ export class BlockOverlay {
 		BlockOverlay.palette.keys = data.keys;
 		BlockOverlay.palette.pointer = { x: data.x, y: data.y };
 		BlockOverlay.updatePaletteDrag();
+
+		if (data.drop) {
+			BlockOverlay.callbacks?.onPaletteDrop?.(BlockOverlay.palette.target);
+			BlockOverlay.endPaletteDrag();
+		}
 	}
 
 	private static updatePaletteDrag() {
@@ -760,6 +771,7 @@ export class BlockOverlay {
 
 		const { line, zone } = BlockOverlay.els!;
 		if (palette.scrollFrame !== null) cancelAnimationFrame(palette.scrollFrame);
+		palette.stopPolling();
 		document.documentElement.classList.remove(BlockOverlay.DRAGGING_CLASS_NAME);
 		line.style.display = 'none';
 		zone.style.display = 'none';
@@ -802,6 +814,7 @@ export class BlockOverlay {
 		const { line, ghost, zone } = BlockOverlay.els!;
 
 		if (drag.scrollFrame !== null) cancelAnimationFrame(drag.scrollFrame);
+		drag.stopPolling();
 		drag.row.style.opacity = drag.previousOpacity;
 		document.documentElement.classList.remove(BlockOverlay.DRAGGING_CLASS_NAME);
 		line.style.display = 'none';

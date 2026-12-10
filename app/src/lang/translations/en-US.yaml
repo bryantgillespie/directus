@@ -1218,6 +1218,7 @@ visual_editor_draft_gone_save:
 visual_editor_inline_mismatch:
   The page shows this text differently than it's stored, so it can't be edited in place. Edit it in the side panel
   instead.
+visual_editor_inline_off_page: This text isn't part of this page, so it can't be edited in place. Use its edit button.
 visual_editor_palette_hint: Drag onto the page, or click to add
 visual_editor_insert_after: Adds after "{block}"
 visual_editor_outline: Outline

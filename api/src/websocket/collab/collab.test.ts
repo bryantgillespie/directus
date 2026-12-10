@@ -4,6 +4,7 @@ import emitter from '../../emitter.js';
 import { validateItemAccess } from '../../permissions/modules/validate-access/lib/validate-item-access.js';
 import { SettingsService } from '../../services/settings.js';
 import { getSchema } from '../../utils/get-schema.js';
+import { getService } from '../../utils/get-service.js';
 import { scheduleSynchronizedJob } from '../../utils/schedule.js';
 import { CollabHandler } from './collab.js';
 import { verifyPermissions } from './verify-permissions.js';
@@ -19,6 +20,7 @@ vi.mock('../../database/index.js');
 vi.mock('../../emitter.js');
 vi.mock('../../permissions/modules/validate-access/lib/validate-item-access.js');
 vi.mock('../../utils/get-schema.js');
+vi.mock('../../utils/get-service.js');
 vi.mock('./verify-permissions.js');
 
 vi.mock('../errors.js');
@@ -216,6 +218,29 @@ describe('CollabHandler', () => {
 
 			expect(validateItemAccess).toHaveBeenCalledWith(
 				expect.objectContaining({ collection: 'directus_versions', primaryKeys: ['draft-1'] }),
+				expect.anything(),
+			);
+
+			expect(handler.roomManager.createRoom).not.toHaveBeenCalled();
+		});
+
+		test('checks read access to the item that owns the scope draft', async () => {
+			vi.mocked(getSchema).mockResolvedValue({ collections: { blocks: {}, pages: {} }, relations: [] } as any);
+
+			vi.mocked(getService).mockReturnValue({
+				readOne: vi.fn().mockResolvedValue({ collection: 'pages', item: 7 }),
+			} as any);
+
+			vi.mocked(validateItemAccess).mockImplementation(async ({ collection }) => ({
+				accessAllowed: collection !== 'pages',
+			}));
+
+			await expect(
+				handler.onJoin(mockClient, { action: 'join', collection: 'blocks', item: 1, scope: 'draft-1' } as any),
+			).rejects.toThrow();
+
+			expect(validateItemAccess).toHaveBeenCalledWith(
+				expect.objectContaining({ collection: 'pages', primaryKeys: [7] }),
 				expect.anything(),
 			);
 
@@ -912,6 +937,37 @@ describe('CollabHandler', () => {
 			await busCallback({ collection: 'directus_versions', action: 'delete', keys: ['d1'] });
 
 			expect(scoped.onDeleteHandler).toHaveBeenCalledWith(expect.objectContaining({ keys: ['d1'] }));
+		});
+
+		test("doesn't send a save to the published item to the rooms scoped to a draft", async () => {
+			const scoped = { scope: 'd1', version: null, collection: 'blocks', item: 5, onUpdateHandler: vi.fn() };
+			const plain = { scope: null, version: null, collection: 'blocks', item: 5, onUpdateHandler: vi.fn() };
+			handler.roomManager.rooms['scoped'] = scoped as any;
+			handler.roomManager.rooms['plain'] = plain as any;
+
+			await busCallback({ collection: 'blocks', action: 'update', keys: [5] });
+
+			expect(scoped.onUpdateHandler).not.toHaveBeenCalled();
+			expect(plain.onUpdateHandler).toHaveBeenCalled();
+		});
+
+		test('reads a saved draft once for all the rooms scoped to it', async () => {
+			const readOne = vi.fn().mockResolvedValue({ collection: 'pages', delta: {} });
+			vi.mocked(getService).mockReturnValue({ readOne } as any);
+			vi.mocked(getSchema).mockResolvedValue({ collections: {}, relations: [] } as any);
+
+			const rooms = [1, 2, 3].map((item) => ({ scope: 'd1', version: null, item, onScopeSave: vi.fn() }));
+			rooms.forEach((room, index) => (handler.roomManager.rooms[`s${index}`] = room as any));
+
+			await busCallback({ collection: 'directus_versions', action: 'update', keys: ['d1'] });
+
+			await vi.waitFor(() => {
+				for (const room of rooms) {
+					expect(room.onScopeSave).toHaveBeenCalledWith({ collection: 'pages', delta: {} });
+				}
+			});
+
+			expect(readOne).toHaveBeenCalledTimes(1);
 		});
 
 		test('forwards version updates to all versioned rooms', async () => {

@@ -29,4 +29,5 @@ export type ReceiveData =
 	| { action: 'inlineEdit'; data: InlineEditData }
 	| { action: 'inlineInput'; data: InlineInputData }
 	| { action: 'paletteTarget'; data: PaletteTargetData }
+	| { action: 'paletteDrop'; data: PaletteTargetData }
 	| { action: null; data: null };

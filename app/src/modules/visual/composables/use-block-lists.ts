@@ -6,7 +6,7 @@ import { isPlainObject } from 'lodash-es';
 import { v4 as uuid } from 'uuid';
 import { computed, type Ref, ref, watch } from 'vue';
 import api from '@/api';
-import { assignSorts } from '@/modules/visual/utils/assign-sorts';
+import { assignSorts, insertPosition } from '@/modules/visual/utils/assign-sorts';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { usePermissionsStore } from '@/stores/permissions';
@@ -35,6 +35,9 @@ const AUTO_FIELD_SPECIALS = ['date-created', 'user-created', 'date-updated', 'us
 
 /** How many levels of child rows a duplicate copies, e.g. a pricing block (1) and its cards (2) */
 const DUPLICATE_DEPTH = 2;
+
+/** How many times a draft save is built again after conflicting with another save to the same list */
+const SAVE_RETRIES = 2;
 
 /** What a save reports back to the site: a list, or a single editable element */
 type SaveTarget = Pick<ListData, 'key' | 'collection' | 'item'>;
@@ -111,6 +114,11 @@ export function useBlockLists({
 	const draftGone = ref(0);
 	/** Counts later saves refused because their draft is gone, so each one tells the user it wasn't saved */
 	const refusedSaves = ref(0);
+	/** The latest draft rows refresh, so one that resolves after a later one is dropped */
+	let draftRowsSeq = 0;
+	/** The latest label fetch of each row, so an older one resolving late can't overwrite a newer label */
+	let rowInfoSeq = 0;
+	const rowInfoRequests = new Map<string, number>();
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
@@ -153,6 +161,8 @@ export function useBlockLists({
 		getVersionId,
 		forgetVersions,
 		refreshAll,
+		isOnPage,
+		isPageItem,
 	};
 
 	function getSchema(list: Pick<ListData, 'collection' | 'field'>): ListSchema | null {
@@ -297,6 +307,7 @@ export function useBlockLists({
 	}
 
 	async function fetchDraftRows() {
+		const seq = ++draftRowsSeq;
 		const next: DraftRows = {};
 
 		await Promise.all(
@@ -328,6 +339,8 @@ export function useBlockLists({
 			}),
 		);
 
+		// A refresh started after this one has fresher rows
+		if (seq !== draftRowsSeq) return;
 		if (JSON.stringify(next) !== JSON.stringify(draftRows.value)) draftRows.value = next;
 	}
 
@@ -343,7 +356,14 @@ export function useBlockLists({
 			}))
 			.filter(({ rows }) => rows.length > 0);
 
-		pending.forEach(({ list, rows }) => rows.forEach((row) => staleRows.delete(rowKey(list, row))));
+		const seq = ++rowInfoSeq;
+
+		for (const { list, rows } of pending) {
+			for (const row of rows) {
+				staleRows.delete(rowKey(list, row));
+				rowInfoRequests.set(rowKey(list, row), seq);
+			}
+		}
 
 		// A draft may have been created since (e.g. by the classic edit popover), so misses are checked again
 		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
@@ -374,6 +394,9 @@ export function useBlockLists({
 						const collection = schema.type === 'm2a' ? row[schema.collectionField!] : schema.rowCollection;
 						const item = schema.type === 'm2a' ? row[schema.junctionField!] : row;
 						const itemPrimaryKey = getPrimaryKey(collection);
+
+						// A later fetch of the same row has the newer label
+						if (rowInfoRequests.get(rowKey(list, id)) !== seq) continue;
 
 						fetched[rowKey(list, id)] = {
 							collection,
@@ -635,11 +658,12 @@ export function useBlockLists({
 			row[schema.rowPrimaryKey] != null ? String(row[schema.rowPrimaryKey]) : { sort: row[schema.sortField] ?? null },
 		);
 
-		const shown = new Set(visible);
-		if (visible.some((id) => !all.includes(id))) return visible;
+		// Rows removed since the site rendered (e.g. by a collaborator) drop out; hidden rows keep their place
+		const present = visible.filter((id) => all.includes(id));
+		const shown = new Set(present);
 
 		let next = 0;
-		return all.map((slot) => (typeof slot === 'string' && shown.has(slot) ? visible[next++]! : slot));
+		return all.map((slot) => (typeof slot === 'string' && shown.has(slot) ? present[next++]! : slot));
 	}
 
 	function getSorts(slots: Slot[]) {
@@ -647,6 +671,8 @@ export function useBlockLists({
 	}
 
 	async function remove(list: ListData, row: string) {
+		// Only rows read from the page's list, not any id the site names
+		if (!rowInfo.value[rowKey(list, row)]) return;
 		if (selected.value?.key === list.key && selected.value.row === row) selected.value = null;
 		await save(list, async () => ({ create: [], update: [], delete: [row] }));
 	}
@@ -666,9 +692,7 @@ export function useBlockLists({
 
 		const ok = await save(list, async (context) => {
 			const order = await withHiddenRows(list, visible, context);
-			// Before the visible row it was dropped in front of, or after the last visible row
-			const anchor = visible[index] ?? null;
-			const position = anchor ? order.indexOf(anchor) : order.indexOf(visible[visible.length - 1]!) + 1;
+			const position = insertPosition(order, visible, index);
 			const slots: Slot[] = [...order.slice(0, position), { sort: null }, ...order.slice(position)];
 			const sorts = getSorts(slots);
 
@@ -892,35 +916,85 @@ export function useBlockLists({
 		const key = getWriteVersion(chain[0]!.collection);
 		const page = rootKey(lists.value);
 
+		if (!isOnPage(list)) return Promise.resolve(false);
+
 		return enqueue(async () => {
-			let payload: Record<string, any> = { [list.field]: await buildChange({ chain, key }) };
-			let index = chain.length - 1;
-
-			while (key && index > 0) {
-				const target = chain[index]!;
-				const parentList = chain[index - 1]!;
-				const parentSchema = getSchema(parentList)!;
-				const item = { [getPrimaryKey(target.collection)]: target.item, ...payload };
-
-				const row =
-					parentSchema.type === 'm2a'
-						? {
-								[parentSchema.rowPrimaryKey]: target.parent!.row,
-								[parentSchema.collectionField!]: target.collection,
-								[parentSchema.junctionField!]: item,
-							}
-						: item;
-
-				payload = { [parentList.field]: { create: [], update: [row], delete: [] } };
-				index--;
+			// A save that conflicts with one made since it read the list is built again from the fresh rows
+			for (let attempt = 0; ; attempt++) {
+				try {
+					await writeChange(list, chain, key, await buildChange({ chain, key }));
+					break;
+				} catch (error: any) {
+					if (!key || !isSortConflict(error) || attempt >= SAVE_RETRIES) throw error;
+				}
 			}
 
-			const target = chain[index]!;
-			await write(target.collection, target.item, payload, key);
 			await afterWrite(key, page);
 			onSaved(list);
 			if (key) refreshDraft();
 		});
+	}
+
+	/** Nests a list's change up through its parent lists to the top-level item, and writes it there */
+	async function writeChange(list: ListData, chain: ListData[], key: string | null, change: RelationalChange) {
+		let payload: Record<string, any> = { [list.field]: change };
+		let index = chain.length - 1;
+
+		while (key && index > 0) {
+			const target = chain[index]!;
+			const parentList = chain[index - 1]!;
+			const parentSchema = getSchema(parentList)!;
+			const item = { [getPrimaryKey(target.collection)]: target.item, ...payload };
+
+			const row =
+				parentSchema.type === 'm2a'
+					? {
+							[parentSchema.rowPrimaryKey]: target.parent!.row,
+							[parentSchema.collectionField!]: target.collection,
+							[parentSchema.junctionField!]: item,
+						}
+					: item;
+
+			payload = { [parentList.field]: { create: [], update: [row], delete: [] } };
+			index--;
+		}
+
+		const target = chain[index]!;
+		await write(target.collection, target.item, payload, key);
+	}
+
+	/**
+	 * Whether a list is part of the page, as read from the API: its top-level item is the page's, and each
+	 * list it nests under holds the row it hangs off. The site only reports lists, so a script on it can't
+	 * point saves at an item the page doesn't contain.
+	 */
+	function isOnPage(list: ListData) {
+		const page = supportedLists.value.find((candidate) => !candidate.parent);
+		const chain = chainOf(list);
+		const root = chain[0]!;
+
+		if (!page || root.collection !== page.collection || String(root.item) !== String(page.item)) return false;
+
+		return chain.every((entry, index) => {
+			if (index === 0) return true;
+			const info = rowInfo.value[rowKey(chain[index - 1]!, entry.parent!.row)];
+			return !!info && info.collection === entry.collection && String(info.item) === String(entry.item);
+		});
+	}
+
+	/** Whether an item is the page or a block on it, so the site's edits to it can be saved without asking */
+	function isPageItem(collection: string, item: PrimaryKey) {
+		const page = supportedLists.value.find((candidate) => !candidate.parent);
+		if (page && page.collection === collection && String(page.item) === String(item)) return true;
+
+		return supportedLists.value.some(
+			(list) =>
+				isOnPage(list) &&
+				getRows(list).some((row) => {
+					const info = rowInfo.value[rowKey(list, row)];
+					return info?.collection === collection && String(info.item) === String(item);
+				}),
+		);
 	}
 
 	/** The version a write goes to: the open one, or the draft when editing a versioned page's published view */
@@ -1005,6 +1079,12 @@ export function useBlockLists({
 				}),
 			...change.create,
 		];
+	}
+
+	/** The server refuses a save whose sorts clash with rows another save added since this one read the list */
+	function isSortConflict(error: any) {
+		const reason = error?.response?.data?.errors?.[0]?.extensions?.reason;
+		return error?.response?.status === 422 && typeof reason === 'string' && reason.startsWith('Sort conflict');
 	}
 
 	function isChange(value: unknown): value is RelationalChange {

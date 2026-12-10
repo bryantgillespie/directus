@@ -17,6 +17,7 @@ import {
 } from '@directus/types';
 import { getRelationInfo, isDetailedUpdateSyntax, isObject } from '@directus/utils';
 import { isEqual, isMatch, omit, random, uniq } from 'lodash-es';
+import type { Knex } from 'knex';
 import getDatabase from '../../database/index.js';
 import { useLogger } from '../../logger/index.js';
 import { getSchema } from '../../utils/get-schema.js';
@@ -344,11 +345,15 @@ export class Room {
 	 * The draft the item is edited in was saved, maybe by an edit to another block. Clears only the changes the
 	 * draft now holds for this item, so others' unsaved typing stays.
 	 */
-	async onScopeSave() {
+	async onScopeSave(draft?: Item | null) {
 		try {
 			const schema = await getSchema();
-			const service = getService('directus_versions', { schema });
-			const version = await service.readOne(this.scope!);
+			const knex = getDatabase();
+
+			// The handler reads the draft once for every room in it; called alone, the room reads it itself
+			const version =
+				draft === undefined ? await getService('directus_versions', { schema }).readOne(this.scope!) : draft;
+			if (!version) return;
 
 			const saved = findItemValues(schema, version['delta'] ?? {}, version['collection'], {
 				collection: this.collection,
@@ -370,12 +375,58 @@ export class Room {
 			});
 
 			for (const client of clients) {
-				if (cleared.length) this.send(client.uid, { action: ACTION.SERVER.DISCARD, fields: cleared });
+				if (!(await this.canHearScope(client, schema, knex))) continue;
+
+				const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
+					schema,
+					knex,
+				});
+
+				// Field names are only shown to those who may read the fields
+				const fields = cleared.filter((field) => allowedFields !== null && isFieldAllowed(allowedFields, field));
+
+				if (fields.length) this.send(client.uid, { action: ACTION.SERVER.DISCARD, fields });
 				this.send(client.uid, { action: ACTION.SERVER.SAVE });
 			}
 		} catch (err) {
 			useLogger().error(err, `[Collab] Draft save handler failed for ${this.collection}/${this.item}`);
 		}
+	}
+
+	/** The item that owns the room's draft, read once */
+	private scopeOwner: Promise<{ collection: string; item: PrimaryKey | null } | null> | undefined;
+
+	/**
+	 * A draft-scoped room carries typing made in someone's draft, so each recipient must still be able to read the
+	 * draft and the item that owns it, not just this item. Checked on every delivery, as field access is.
+	 */
+	async canHearScope(client: { accountability: Accountability | null }, schema: SchemaOverview, knex: Knex) {
+		if (!this.scope) return true;
+
+		const version = await verifyPermissions(client.accountability, 'directus_versions', this.scope, 'read', {
+			schema,
+			knex,
+		});
+
+		if (!version?.length) return false;
+
+		this.scopeOwner ??= getService('directus_versions', { schema, knex })
+			.readOne(this.scope, { fields: ['collection', 'item'] })
+			.then((version) => ({ collection: version['collection'], item: version['item'] ?? null }))
+			.catch(() => {
+				this.scopeOwner = undefined;
+				return null;
+			});
+
+		const owner = await this.scopeOwner;
+		if (!owner) return false;
+
+		const ownerFields = await verifyPermissions(client.accountability, owner.collection, owner.item, 'read', {
+			schema,
+			knex,
+		});
+
+		return !!ownerFields?.length;
 	}
 
 	getDisplayName() {
@@ -549,6 +600,7 @@ export class Room {
 		const knex = getDatabase();
 
 		for (const client of clients) {
+			if (!(await this.canHearScope(client, schema, knex))) continue;
 			if (client.uid === sender.uid) continue;
 
 			const sanitizedChanges =
@@ -587,6 +639,7 @@ export class Room {
 		const knex = getDatabase();
 
 		for (const client of clients) {
+			if (!(await this.canHearScope(client, schema, knex))) continue;
 			if (client.uid === sender.uid) continue;
 
 			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
@@ -629,6 +682,7 @@ export class Room {
 		const knex = getDatabase();
 
 		for (const client of clients) {
+			if (!(await this.canHearScope(client, schema, knex))) continue;
 			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
 				schema,
 				knex,
@@ -689,6 +743,7 @@ export class Room {
 		const knex = getDatabase();
 
 		for (const client of result.clients!) {
+			if (!(await this.canHearScope(client, schema, knex))) continue;
 			if (client.uid === sender.uid) continue;
 
 			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
@@ -807,10 +862,11 @@ export function getRoomHash(
 	version: string | null,
 	scope: string | null = null,
 ) {
+	// Rooms without a scope keep their existing ids, so instances on either side of an upgrade share them
+	if (!scope) return createHash('sha256').update([collection, item, version].join('-')).digest('hex');
+
 	// JSON keeps parts apart, so keys containing the separator can't collide
-	const parts = (scope ? [collection, item, version, scope] : [collection, item, version]).map((part) =>
-		part === null ? null : String(part),
-	);
+	const parts = [collection, item, version, scope].map((part) => (part === null ? null : String(part)));
 
 	return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 }
@@ -871,7 +927,7 @@ function isChange(value: unknown): value is { create?: unknown[]; update?: unkno
  * updates, or deletes is there, since the stored change also holds other people's rows.
  */
 function isPersisted(pending: unknown, stored: unknown) {
-	if (!isDetailedUpdateSyntax(pending)) return isEqual(pending, stored);
+	if (!isDetailedUpdateSyntax(pending)) return isEqual(pending, withoutStamps(stored));
 	if (!isChange(stored)) return false;
 
 	const create = stored.create ?? [];
@@ -896,5 +952,17 @@ function isPersisted(pending: unknown, stored: unknown) {
 		// Updates to a row the version created fold into its create
 		pending.update.every((entry) => findMatch(update, entry) || findMatch(create, entry)) &&
 		pending.delete.every((key) => deleted.includes(String(key)))
+	);
+}
+
+/** A stored delta stamps each change with who made it and when; those aren't part of the values */
+function withoutStamps(value: unknown): unknown {
+	if (Array.isArray(value)) return value.map(withoutStamps);
+	if (!isObject(value)) return value;
+
+	return Object.fromEntries(
+		Object.entries(value)
+			.filter(([key]) => key !== '_user' && key !== '_date')
+			.map(([key, nested]) => [key, withoutStamps(nested)]),
 	);
 }

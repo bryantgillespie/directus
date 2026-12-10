@@ -2,11 +2,11 @@ import type { Relation, SchemaOverview } from '@directus/types';
 import { describe, expect, test, vi } from 'vitest';
 import {
 	buildPayload,
+	findIdentityConflict,
 	findParentInitialValue,
-	getParentInitialValueFields,
-	getSchemaPrimaryKeyFields,
-	mergeNestedRelationDeltaInto,
+	findPathInitialValue,
 	prefixChildFields,
+	prefixPathFields,
 	resolveWriteTarget,
 	WRITE_TARGET_REFUSAL,
 	type WriteTarget,
@@ -327,311 +327,173 @@ describe('resolveWriteTarget', () => {
 	});
 });
 
-describe('mergeNestedRelationDeltaInto', () => {
-	test('deep-merges detailed update syntax for different rows and accumulates same-identity field edits', () => {
-		const target = {
-			blocks: { create: [{ id: 1 }], update: [{ id: 2 }], delete: [3] },
-			seo: { id: 1, title: 'Old' },
-		};
+describe('nested blocks', () => {
+	// pages → blocks (M2A) → block_columns.cards (O2M) → block_cards
+	const nestedSchema = () =>
+		createSchema(
+			[
+				relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
+				relation('pages_blocks', 'item', null, {
+					oneCollectionField: 'collection',
+					oneAllowedCollections: ['block_columns'],
+				}),
+				relation('block_cards', 'column_id', 'block_columns', { oneField: 'cards' }),
+			],
+			['block_columns', 'block_cards'],
+		);
 
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [{ id: 4 }], update: [{ id: 5 }], delete: [6] },
-			seo: { id: 1, description: 'New' },
+	const parentItem = {
+		blocks: [{ id: 7, collection: 'block_columns', item: { id: 3, cards: [{ id: 11 }, { id: 12 }] } }],
+	};
+
+	test('routes a block two levels down through the page draft', async () => {
+		const readParent = vi.fn(async () => parentItem);
+
+		const result = await resolveWriteTarget({
+			schema: nestedSchema(),
+			target: { collection: 'block_cards', key: 12 },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent,
 		});
 
-		expect(target).toEqual({
-			blocks: {
-				create: [{ id: 1 }, { id: 4 }],
-				update: [{ id: 2 }, { id: 5 }],
-				delete: [3, 6],
-			},
-			seo: { id: 1, title: 'Old', description: 'New' },
-		});
-	});
+		expect(result.kind).toBe('parent-version');
 
-	test('overwrites m2o relation when the related row identity changes', () => {
-		const target = { seo: { id: 1, title: 'Old' } };
-
-		mergeNestedRelationDeltaInto(target, { seo: { id: 2, title: 'Other' } });
-
-		expect(target).toEqual({ seo: { id: 2, title: 'Other' } });
-	});
-
-	test('merges repeated detailed updates for the same row', () => {
-		const target = {
-			blocks: {
-				create: [],
-				update: [
-					{
-						id: 'junction-1',
-						collection: 'block_hero',
-						item: { id: 'block-1', headline: 'Old', tagline: 'Backend + CMS test' },
-					},
-				],
-				delete: [],
-			},
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: {
-				create: [],
-				update: [
-					{
-						id: 'junction-1',
-						collection: 'block_hero',
-						item: { id: 'block-1', tagline: 'Backend + CMS carlos' },
-					},
-				],
-				delete: [],
-			},
-		});
-
-		expect(target.blocks.update).toEqual([
-			{
-				id: 'junction-1',
-				collection: 'block_hero',
-				item: { id: 'block-1', headline: 'Old', tagline: 'Backend + CMS carlos' },
-			},
+		expect(readParent).toHaveBeenCalledWith({ collection: 'pages', key: 1, versionKey: 'draft' }, [
+			'blocks.id',
+			'blocks.collection',
+			'blocks.item:block_columns.id',
+			'blocks.item:block_columns.cards.id',
 		]);
-	});
 
-	test('merges repeated detailed updates with custom primary key fields', () => {
-		const target = {
-			blocks: {
-				create: [],
-				update: [{ junction_uuid: 'junction-1', title: 'Old' }],
-				delete: [],
-			},
-		};
-
-		mergeNestedRelationDeltaInto(
-			target,
-			{
-				blocks: {
-					create: [],
-					update: [{ junction_uuid: 'junction-1', title: 'New' }],
-					delete: [],
-				},
-			},
-			{ identityFields: ['junction_uuid'] },
-		);
-
-		expect(target.blocks.update).toEqual([{ junction_uuid: 'junction-1', title: 'New' }]);
-	});
-
-	test('preserves nested custom primary key fields when merging repeated updates', () => {
-		const target = {
+		expect(buildPayload(result as WriteTarget, { title: 'New' }, 12)).toEqual({
 			blocks: {
 				create: [],
 				update: [
 					{
-						junction_uuid: 'junction-1',
-						collection: 'block_hero',
-						item: { block_uuid: 'block-1', headline: 'Old', tagline: 'Old tagline' },
+						id: 7,
+						collection: 'block_columns',
+						item: { id: 3, cards: { create: [], update: [{ title: 'New', id: 12 }], delete: [] } },
 					},
 				],
 				delete: [],
 			},
-		};
+		});
+	});
 
-		mergeNestedRelationDeltaInto(
-			target,
-			{
-				blocks: {
-					create: [],
-					update: [
-						{
-							junction_uuid: 'junction-1',
-							collection: 'block_hero',
-							item: { block_uuid: 'block-1', tagline: 'New tagline' },
-						},
-					],
-					delete: [],
-				},
-			},
-			{ identityFields: ['junction_uuid', 'block_uuid'] },
-		);
+	test('refuses a nested block that is not on the draft page instead of writing it live', async () => {
+		const result = await resolveWriteTarget({
+			schema: nestedSchema(),
+			target: { collection: 'block_cards', key: 99 },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(async () => parentItem),
+		});
 
-		expect(target.blocks.update).toEqual([
-			{
-				junction_uuid: 'junction-1',
-				collection: 'block_hero',
-				item: { block_uuid: 'block-1', headline: 'Old', tagline: 'New tagline' },
-			},
+		expect(result).toMatchObject({ kind: 'refuse', token: WRITE_TARGET_REFUSAL.RELATED_NOT_FOUND });
+	});
+
+	test('reads a nested block back through its path', async () => {
+		const result = await resolveWriteTarget({
+			schema: nestedSchema(),
+			target: { collection: 'block_cards', key: 12 },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(async () => parentItem),
+		});
+
+		const { path } = result as Extract<WriteTarget, { kind: 'parent-version' }>;
+
+		expect(prefixPathFields(path, ['title'])).toEqual([
+			'blocks.collection',
+			'blocks.item:block_columns.id',
+			'blocks.item:block_columns.cards.title',
 		]);
-	});
 
-	test('derives primary key fields from the schema', () => {
-		const schema = createSchema();
-		schema.collections['pages']!.primary = 'page_uuid';
-		schema.collections['block_hero']!.primary = 'block_uuid';
-
-		expect(getSchemaPrimaryKeyFields(schema)).toEqual(['block_uuid', 'page_uuid', 'id']);
-	});
-
-	test('keeps separate M2A rows apart when a system collection uses `collection` as its key', () => {
-		const schema = createSchema();
-		schema.collections['directus_collections'] = { primary: 'collection' } as any;
-
-		const target = {
-			blocks: {
-				create: [],
-				update: [{ id: 'junction-1', collection: 'block_hero', item: { id: 'block-1', headline: 'Hand edit' } }],
-				delete: [],
-			},
-		};
-
-		mergeNestedRelationDeltaInto(
-			target,
-			{
-				blocks: {
-					create: [],
-					update: [{ id: 'junction-2', collection: 'block_hero', item: { id: 'block-2', headline: 'AI edit' } }],
-					delete: [],
-				},
-			},
-			{ identityFields: getSchemaPrimaryKeyFields(schema) },
-		);
-
-		expect(target.blocks.update).toHaveLength(2);
-	});
-
-	test('drops earlier update when a later save deletes the same identity', () => {
-		const target = {
-			blocks: { create: [], update: [{ id: 5, title: 'A' }], delete: [] },
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [], update: [], delete: [5] },
-		});
-
-		expect(target).toEqual({
-			blocks: { create: [], update: [], delete: [5] },
-		});
-	});
-
-	test('drops earlier create when a later save deletes the same identity', () => {
-		const target = {
-			blocks: { create: [{ id: 5, title: 'A' }], update: [], delete: [] },
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [], update: [], delete: [5] },
-		});
-
-		expect(target).toEqual({
-			blocks: { create: [], update: [], delete: [5] },
-		});
-	});
-
-	test('drops earlier delete when a later save updates the same identity', () => {
-		const target = {
-			blocks: { create: [], update: [], delete: [5] },
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [], update: [{ id: 5, title: 'B' }], delete: [] },
-		});
-
-		expect(target).toEqual({
-			blocks: { create: [], update: [{ id: 5, title: 'B' }], delete: [] },
-		});
-	});
-
-	test('drops earlier delete when a later save creates the same identity', () => {
-		const target = {
-			blocks: { create: [], update: [], delete: [5] },
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [{ id: 5, title: 'B' }], update: [], delete: [] },
-		});
-
-		expect(target).toEqual({
-			blocks: { create: [{ id: 5, title: 'B' }], update: [], delete: [] },
-		});
-	});
-
-	test('reconciles using custom identity fields', () => {
-		const target = {
-			blocks: { create: [], update: [{ junction_uuid: 'j-1', title: 'A' }], delete: [] },
-		};
-
-		mergeNestedRelationDeltaInto(
-			target,
-			{ blocks: { create: [], update: [], delete: ['j-1'] } },
-			{ identityFields: ['junction_uuid'] },
-		);
-
-		expect(target).toEqual({
-			blocks: { create: [], update: [], delete: ['j-1'] },
-		});
-	});
-
-	test('leaves unrelated identities untouched while reconciling overlapping ones', () => {
-		const target = {
-			blocks: {
-				create: [{ id: 1 }],
-				update: [
-					{ id: 2, title: 'Keep' },
-					{ id: 3, title: 'Drop' },
-				],
-				delete: [9],
-			},
-		};
-
-		mergeNestedRelationDeltaInto(target, {
-			blocks: { create: [{ id: 9, title: 'Resurrect' }], update: [], delete: [3] },
-		});
-
-		expect(target).toEqual({
-			blocks: {
-				create: [{ id: 1 }, { id: 9, title: 'Resurrect' }],
-				update: [{ id: 2, title: 'Keep' }],
-				delete: [3],
-			},
-		});
+		expect(
+			findPathInitialValue(path, {
+				blocks: [{ collection: 'block_columns', item: { id: 3, cards: [{ id: 12, title: 'Saved' }] } }],
+			}),
+		).toEqual({ id: 12, title: 'Saved' });
 	});
 });
 
-describe('getParentInitialValueFields', () => {
-	test('uses `.*` projection for o2m and m2m so the form has data to render', () => {
-		// Locks the intentional divergence from the internal `getParentReadFields` — read-time
-		// only needs the child pk to verify the match, but the initial-value preview needs the
-		// full child shape. A future "harmonization" pass that collapses the two would silently
-		// break the form preview for o2m and m2m children.
-		expect(getParentInitialValueFields({ kind: 'o2m', parentField: 'translations', childPkField: 'id' })).toEqual([
-			'translations.*',
+describe('draft binding', () => {
+	const blockSchema = () =>
+		createSchema([
+			relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
+			relation('pages_blocks', 'item', null, { oneCollectionField: 'collection', oneAllowedCollections: ['block_hero'] }),
 		]);
 
-		expect(
-			getParentInitialValueFields({
-				kind: 'm2m',
-				parentField: 'tags',
-				junctionCollection: 'articles_tags',
-				junctionPkField: 'id',
-				junctionField: 'tags_id',
-				junctionItem: {},
-				childPkField: 'id',
-			}),
-		).toEqual(['tags.id', 'tags.tags_id.*']);
+	test('refuses a published version for a block of the draft page', async () => {
+		const readParent = vi.fn();
+
+		const result = await resolveWriteTarget({
+			schema: blockSchema(),
+			target: { collection: 'block_hero', key: 9 },
+			hint: { explicitVersion: 'published', page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent,
+		});
+
+		expect(result).toMatchObject({ kind: 'refuse', token: WRITE_TARGET_REFUSAL.VERSION_CONFLICT });
+		expect(readParent).not.toHaveBeenCalled();
 	});
 
-	test('returns full field paths for m2o and m2a', () => {
-		expect(getParentInitialValueFields({ kind: 'm2o', parentField: 'seo', childPkField: 'id' })).toEqual(['seo.*']);
+	test('refuses another version for the draft page itself', async () => {
+		const result = await resolveWriteTarget({
+			schema: blockSchema(),
+			target: { collection: 'pages', key: 1 },
+			hint: { explicitVersion: 'other', page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(),
+		});
 
-		expect(
-			getParentInitialValueFields({
-				kind: 'm2a',
-				parentField: 'blocks',
-				junctionCollection: 'pages_blocks',
-				junctionPkField: 'id',
-				junctionField: 'item',
-				collectionField: 'collection',
-				junctionItem: {},
-				childPkField: 'id',
-			}),
-		).toEqual(['blocks.id', 'blocks.collection', 'blocks.item.*']);
+		expect(result).toMatchObject({ kind: 'refuse', token: WRITE_TARGET_REFUSAL.VERSION_CONFLICT });
+	});
+
+	test('keeps the explicit version for items unrelated to the draft page', async () => {
+		const result = await resolveWriteTarget({
+			schema: blockSchema(),
+			target: { collection: 'articles', key: 5 },
+			hint: { explicitVersion: 'review', page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages', 'articles'),
+			readParent: vi.fn(),
+		});
+
+		expect(result).toEqual({ kind: 'item-version', collection: 'articles', key: 5, versionKey: 'review' });
+	});
+});
+
+describe('findIdentityConflict', () => {
+	const schema = () =>
+		createSchema([relation('articles_translations', 'articles_id', 'articles', { oneField: 'translations' })]);
+
+	const resolve = () =>
+		resolveWriteTarget({
+			schema: schema(),
+			target: { collection: 'articles_translations', key: 5 },
+			hint: { page: { collection: 'articles', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('articles'),
+			readParent: vi.fn(async () => ({ translations: [{ id: 5 }] })),
+		}) as Promise<WriteTarget>;
+
+	test('flags a different primary key', async () => {
+		expect(findIdentityConflict(await resolve(), { id: 6, title: 'x' }, 5, 'id')).toBe('id');
+	});
+
+	test('flags moving an O2M child to another parent', async () => {
+		expect(findIdentityConflict(await resolve(), { articles_id: 2 }, 5, 'id')).toBe('articles_id');
+	});
+
+	test('allows the same key and plain fields', async () => {
+		expect(findIdentityConflict(await resolve(), { id: '5', title: 'x' }, 5, 'id')).toBeNull();
+	});
+
+	test('keeps the verified key even when edits carry another one', async () => {
+		expect(buildPayload(await resolve(), { id: 6, title: 'x' }, 5)).toEqual({
+			translations: { create: [], update: [{ id: 5, title: 'x' }], delete: [] },
+		});
 	});
 });
 
@@ -774,8 +636,9 @@ describe('findParentInitialValue', () => {
 	});
 });
 
-function createSchema(relations: Relation[] = []): SchemaOverview {
+function createSchema(relations: Relation[] = [], extraCollections: string[] = []): SchemaOverview {
 	const collectionNames = [
+		...extraCollections,
 		'articles',
 		'articles_tags',
 		'articles_translations',

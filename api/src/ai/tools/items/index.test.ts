@@ -422,7 +422,7 @@ describe('items tool', () => {
 					item: '1',
 				});
 
-				expect(mockVersionsService.save).toHaveBeenCalledWith('version-1', updateData);
+				expect(mockVersionsService.save).toHaveBeenCalledWith('version-1', updateData, { mergeChanges: true });
 				expect(mockItemsService.readMany).toHaveBeenCalledWith([1], expect.objectContaining({ version: 'draft' }));
 
 				expect(result).toEqual({
@@ -431,7 +431,7 @@ describe('items tool', () => {
 				});
 			});
 
-			test('should merge multiple child updates into one parent version save', async () => {
+			test('should send each child update to the parent version for the server to merge', async () => {
 				const mockVersionsService = {
 					readByQuery: vi.fn().mockResolvedValue([]),
 					readOne: vi.fn().mockResolvedValue({ delta: null }),
@@ -487,21 +487,36 @@ describe('items tool', () => {
 					context: { page: { path: '/visual/pages/page-id', collection: 'pages', item: 'page-id', version: 'draft' } },
 				});
 
-				expect(mockVersionsService.save).toHaveBeenCalledTimes(1);
+				expect(mockVersionsService.save).toHaveBeenCalledTimes(2);
 
-				expect(mockVersionsService.save).toHaveBeenCalledWith('version-1', {
-					blocks: {
-						create: [],
-						update: [
-							{ id: 7, collection: 'block_hero', item: { id: 9, title: 'Updated Title' } },
-							{ id: 8, collection: 'block_hero', item: { id: 10, title: 'Updated Title' } },
-						],
-						delete: [],
+				expect(mockVersionsService.save).toHaveBeenNthCalledWith(
+					1,
+					'version-1',
+					{
+						blocks: {
+							create: [],
+							update: [{ id: 7, collection: 'block_hero', item: { title: 'Updated Title', id: 9 } }],
+							delete: [],
+						},
 					},
-				});
+					{ mergeChanges: true },
+				);
+
+				expect(mockVersionsService.save).toHaveBeenNthCalledWith(
+					2,
+					'version-1',
+					{
+						blocks: {
+							create: [],
+							update: [{ id: 8, collection: 'block_hero', item: { title: 'Updated Title', id: 10 } }],
+							delete: [],
+						},
+					},
+					{ mergeChanges: true },
+				);
 			});
 
-			test('should keep earlier draft edits to other blocks when saving to the visual editor page draft', async () => {
+			test('should send only the new change to the visual editor page draft, never the stored one', async () => {
 				const mockVersionsService = {
 					readByQuery: vi.fn().mockResolvedValue([{ id: 'version-1' }]),
 					readOne: vi.fn().mockResolvedValue({
@@ -562,16 +577,251 @@ describe('items tool', () => {
 				});
 
 				expect(mockVersionsService.createOne).not.toHaveBeenCalled();
+				expect(mockVersionsService.readOne).not.toHaveBeenCalled();
 
-				expect(mockVersionsService.save).toHaveBeenCalledWith('version-1', {
-					blocks: {
-						create: [],
-						update: [
-							{ id: 7, collection: 'block_hero', item: { id: 9, title: 'Earlier edit' } },
-							{ id: 8, collection: 'block_hero', item: { id: 10, title: 'AI edit' } },
-						],
-						delete: [],
+				expect(mockVersionsService.save).toHaveBeenCalledWith(
+					'version-1',
+					{
+						blocks: {
+							create: [],
+							update: [{ id: 8, collection: 'block_hero', item: { title: 'AI edit', id: 10 } }],
+							delete: [],
+						},
 					},
+					{ mergeChanges: true },
+				);
+			});
+
+			describe('draft page routing', () => {
+				// pages → blocks (M2A) → block_columns.cards (O2M) → block_cards
+				const nestedSchema = {
+					collections: {
+						pages: { singleton: false, primary: 'id' },
+						pages_blocks: { singleton: false, primary: 'id' },
+						block_columns: { singleton: false, primary: 'id' },
+						block_cards: { singleton: false, primary: 'id' },
+						settings: { singleton: true, primary: 'id' },
+					},
+					fields: {},
+					relations: [
+						relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
+						relation('pages_blocks', 'item', null, {
+							oneCollectionField: 'collection',
+							oneAllowedCollections: ['block_columns'],
+						}),
+						relation('block_cards', 'column_id', 'block_columns', { oneField: 'cards' }),
+					],
+				} as unknown as SchemaOverview;
+
+				const draftPage = { page: { path: '/visual/pages/1', collection: 'pages', item: 1, version: 'draft' } };
+
+				let mockVersionsService: {
+					readByQuery: MockedFunction<any>;
+					readOne: MockedFunction<any>;
+					createOne: MockedFunction<any>;
+					save: MockedFunction<any>;
+				};
+
+				beforeEach(() => {
+					mockVersionsService = {
+						readByQuery: vi.fn().mockResolvedValue([]),
+						readOne: vi.fn(),
+						createOne: vi.fn().mockResolvedValue('version-1'),
+						save: vi.fn().mockResolvedValue({}),
+					};
+
+					vi.mocked(VersionsService).mockImplementation(function () {
+						return mockVersionsService as unknown as VersionsService;
+					});
+
+					vi.mocked(CollectionsService).mockImplementation(function () {
+						return {
+							readOne: vi.fn(async (collection) => ({ meta: { versioning: ['pages', 'settings'].includes(collection) } })),
+						} as unknown as CollectionsService;
+					});
+
+					mockItemsService.readOne.mockResolvedValue({
+						blocks: [{ id: 7, collection: 'block_columns', item: { id: 3, cards: [{ id: 12, title: 'Saved' }] } }],
+					});
+				});
+
+				test('saves a block two levels down to the page draft, not the published item', async () => {
+					await items.handler({
+						args: { action: 'update', collection: 'block_cards', keys: [12], data: { title: 'AI edit' } },
+						schema: nestedSchema,
+						accountability: mockAccountability,
+						context: draftPage,
+					});
+
+					expect(mockItemsService.updateMany).not.toHaveBeenCalled();
+					expect(mockItemsService.updateOne).not.toHaveBeenCalled();
+
+					expect(mockVersionsService.save).toHaveBeenCalledWith(
+						'version-1',
+						{
+							blocks: {
+								create: [],
+								update: [
+									{
+										id: 7,
+										collection: 'block_columns',
+										item: { id: 3, cards: { create: [], update: [{ title: 'AI edit', id: 12 }], delete: [] } },
+									},
+								],
+								delete: [],
+							},
+						},
+						{ mergeChanges: true },
+					);
+				});
+
+				test('refuses a nested block that is not on the draft page instead of writing it live', async () => {
+					await expect(
+						items.handler({
+							args: { action: 'update', collection: 'block_cards', keys: [99], data: { title: 'AI edit' } },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(InvalidPayloadError);
+
+					expect(mockItemsService.updateMany).not.toHaveBeenCalled();
+					expect(mockVersionsService.save).not.toHaveBeenCalled();
+				});
+
+				test('finding the block reads the published page without creating an empty draft', async () => {
+					await expect(
+						items.handler({
+							args: { action: 'update', collection: 'block_cards', keys: [99], data: { title: 'x' } },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(InvalidPayloadError);
+
+					expect(mockVersionsService.createOne).not.toHaveBeenCalled();
+					expect(mockItemsService.readOne).toHaveBeenCalledWith(1, { fields: expect.any(Array) });
+				});
+
+				test('refuses a published version for a block of the draft page', async () => {
+					await expect(
+						items.handler({
+							args: {
+								action: 'update',
+								collection: 'block_cards',
+								keys: [12],
+								data: { title: 'x' },
+								query: { version: 'published' },
+							},
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(/VERSION_CONFLICT/);
+
+					expect(mockItemsService.updateMany).not.toHaveBeenCalled();
+					expect(mockItemsService.updateOne).not.toHaveBeenCalled();
+				});
+
+				test('refuses edits that change which row they land on', async () => {
+					await expect(
+						items.handler({
+							args: { action: 'update', collection: 'block_cards', data: [{ id: 12, column_id: 4 }] },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(/IDENTITY_CONFLICT/);
+
+					expect(mockVersionsService.save).not.toHaveBeenCalled();
+				});
+
+				test('deletes items of a block collection that are not on the draft page', async () => {
+					mockItemsService.deleteMany.mockResolvedValue([99]);
+
+					await items.handler({
+						args: { action: 'delete', collection: 'block_cards', keys: [99] },
+						schema: nestedSchema,
+						accountability: mockAccountability,
+						context: draftPage,
+					});
+
+					expect(mockItemsService.deleteMany).toHaveBeenCalledWith([99]);
+				});
+
+				test('refuses deleting a block that is on the draft page', async () => {
+					await expect(
+						items.handler({
+							args: { action: 'delete', collection: 'block_cards', keys: [12] },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(InvalidPayloadError);
+
+					expect(mockItemsService.deleteMany).not.toHaveBeenCalled();
+				});
+
+				test('creates unrelated items in a block collection', async () => {
+					mockItemsService.createMany.mockResolvedValue([50]);
+					mockItemsService.readMany.mockResolvedValue([{ id: 50 }]);
+
+					await items.handler({
+						args: { action: 'create', collection: 'block_cards', data: { title: 'New' } },
+						schema: nestedSchema,
+						accountability: mockAccountability,
+						context: draftPage,
+					});
+
+					expect(mockItemsService.createMany).toHaveBeenCalledWith([{ title: 'New' }]);
+				});
+
+				test('refuses creating a row under a block of the draft page', async () => {
+					await expect(
+						items.handler({
+							args: { action: 'create', collection: 'block_cards', data: { title: 'New', column_id: 3 } },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: draftPage,
+						}),
+					).rejects.toThrow(InvalidPayloadError);
+
+					expect(mockItemsService.createMany).not.toHaveBeenCalled();
+				});
+
+				test('routes a singleton create through the draft instead of publishing it', async () => {
+					mockItemsService.readSingleton.mockResolvedValue({ id: 1 });
+					mockItemsService.readMany.mockResolvedValue([{ id: 1 }]);
+
+					await items.handler({
+						args: { action: 'create', collection: 'settings', data: { title: 'Draft title' } },
+						schema: nestedSchema,
+						accountability: mockAccountability,
+						context: { page: { path: '/visual/settings', collection: 'settings', item: 1, version: 'draft' } },
+					});
+
+					expect(mockItemsService.upsertSingleton).not.toHaveBeenCalled();
+
+					expect(mockVersionsService.save).toHaveBeenCalledWith(
+						'version-1',
+						{ title: 'Draft title' },
+						{ mergeChanges: true },
+					);
+				});
+
+				test('refuses a singleton draft when there is no published row', async () => {
+					mockItemsService.readSingleton.mockResolvedValue(null);
+
+					await expect(
+						items.handler({
+							args: { action: 'create', collection: 'settings', data: { title: 'Draft title' } },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: { page: { path: '/visual/settings', collection: 'settings', item: 1, version: 'draft' } },
+						}),
+					).rejects.toThrow(/NO_PUBLISHED_SINGLETON/);
+
+					expect(mockItemsService.upsertSingleton).not.toHaveBeenCalled();
 				});
 			});
 

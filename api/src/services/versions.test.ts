@@ -1,6 +1,7 @@
 import { SchemaBuilder } from '@directus/schema-builder';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import emitter from '../emitter.js';
+import { validateAccess } from '../permissions/modules/validate-access/validate-access.js';
 import { createMockKnex, resetKnexMocks } from '../test-utils/knex.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
@@ -26,6 +27,8 @@ vi.mock('../cache.js', async () => {
 });
 
 vi.mock('../utils/should-clear-cache.js');
+
+vi.mock('../permissions/modules/validate-access/validate-access.js', () => ({ validateAccess: vi.fn() }));
 
 vi.mock('./payload.js', () => {
 	const PayloadService = vi.fn();
@@ -709,6 +712,83 @@ describe('Integration Tests', () => {
 				);
 
 				expect(VersionsService.prototype.updateOne).toHaveBeenCalledWith('version-id', { item: 'new-item-id' });
+			});
+		});
+
+		describe('save authorization', () => {
+			const user = { user: 'user-a', role: null, admin: false, app: false, roles: [] } as any;
+			const serviceAsUser = new VersionsService({ knex: db, schema, accountability: user });
+
+			test('checks the item and the related rows a change writes before saving', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				await serviceAsUser.save(1, {
+					id: 1,
+					title: 'New',
+					blocks: {
+						create: [{ label: 'A', tags: { create: [{ name: 'x' }], update: [], delete: [] } }],
+						update: [{ id: 2 }],
+						delete: [3],
+					},
+				});
+
+				const calls = vi.mocked(validateAccess).mock.calls.map(([options]) => options);
+
+				expect(calls).toEqual(
+					expect.arrayContaining([
+						expect.objectContaining({ action: 'read', collection: 'articles_with_json', primaryKeys: [1] }),
+						expect.objectContaining({
+							action: 'update',
+							collection: 'articles_with_json',
+							primaryKeys: [1],
+							fields: ['title', 'blocks'],
+						}),
+						expect.objectContaining({ action: 'create', collection: 'article_blocks' }),
+						expect.objectContaining({ action: 'update', collection: 'article_blocks' }),
+						expect.objectContaining({ action: 'create', collection: 'block_tags' }),
+					]),
+				);
+
+				// Removing a row from a one-to-many unlinks it by default, which takes update, not delete
+				expect(calls).not.toContainEqual(expect.objectContaining({ action: 'delete', collection: 'article_blocks' }));
+			});
+
+			test('refuses the save when the caller may not edit the item', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				vi.mocked(validateAccess).mockImplementation(async (options) => {
+					if (options.action === 'update') throw new Error('forbidden');
+				});
+
+				await expect(serviceAsUser.save(1, { title: 'New' })).rejects.toThrow('forbidden');
+
+				expect(ItemsService.prototype.updateOne).not.toHaveBeenCalled();
+
+				vi.mocked(validateAccess).mockReset();
+			});
+
+			test('skips the checks for admins and calls without accountability', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				await service.save(1, { title: 'New' });
+
+				await new VersionsService({ knex: db, schema, accountability: { ...user, admin: true } }).save(1, {
+					title: 'New',
+				});
+
+				expect(validateAccess).not.toHaveBeenCalled();
 			});
 		});
 

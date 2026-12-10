@@ -32,6 +32,8 @@ export class EditableElement {
 
 	/** Text shown before a preview replaced it, so a cancelled edit can restore it */
 	private previewOriginal: string | null = null;
+	/** The text the preview put in, to tell whether a re-render has replaced it since */
+	private previewValue: string | null = null;
 
 	private boundMouseenter?: ((e: MouseEvent) => void) | undefined;
 	private boundMouseleave?: ((e: MouseEvent) => void) | undefined;
@@ -148,20 +150,27 @@ export class EditableElement {
 		if (!textNode) return;
 
 		if (value === undefined) {
-			if (this.previewOriginal !== null) textNode.nodeValue = this.previewOriginal;
+			// A re-render since (e.g. with a collaborator's saved value) shows something newer than the original
+			if (this.previewOriginal !== null && textNode.nodeValue === this.previewValue) {
+				textNode.nodeValue = this.previewOriginal;
+			}
+
 			this.previewOriginal = null;
+			this.previewValue = null;
 			return;
 		}
 
 		if (typeof value !== 'string' && typeof value !== 'number') return;
 
 		if (this.previewOriginal === null) this.previewOriginal = textNode.nodeValue ?? '';
-		textNode.nodeValue = String(value);
+		this.previewValue = String(value);
+		textNode.nodeValue = this.previewValue;
 	}
 
 	/** Keeps the previewed text when the save lands, since the site's re-render will show the same value */
 	clearPreview() {
 		this.previewOriginal = null;
+		this.previewValue = null;
 	}
 
 	getTextNode() {

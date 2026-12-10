@@ -67,7 +67,12 @@ function readUserInfos(ids: string[]): Promise<(CollabUserInfo | undefined)[]> {
 			userInfos.set(
 				id,
 				request.then(
-					(infos) => infos.find((info) => info.id === id),
+					(infos) => {
+						const info = infos.find((candidate) => candidate.id === id);
+						// A user not returned (e.g. not readable yet) is asked for again next time
+						if (!info) userInfos.delete(id);
+						return info;
+					},
 					() => {
 						// A failed read is asked for again next time
 						userInfos.delete(id);

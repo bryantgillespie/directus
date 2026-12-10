@@ -97,6 +97,31 @@ describe('InlineEditor', () => {
 		expect(onCommit).not.toHaveBeenCalled();
 	});
 
+	it('pastes line breaks as spaces, since the field is a single line', () => {
+		const { title } = setup('Hello');
+		const insertText = vi.fn(() => true);
+		(document as any).execCommand = insertText;
+
+		const event = new Event('paste', { cancelable: true }) as ClipboardEvent;
+		Object.defineProperty(event, 'clipboardData', { value: { getData: () => 'foo\r\n  bar\nbaz' } });
+		(InlineEditor as any).onPaste(event);
+
+		expect(event.defaultPrevented).toBe(true);
+		expect(insertText).toHaveBeenCalledWith('insertText', false, 'foo bar baz');
+		expect(title.textContent).toBe('Hello');
+	});
+
+	it("keeps a click inside the edit from reaching the document's row click listener", () => {
+		const { title } = setup('Hello');
+		const rowClick = vi.fn();
+		document.addEventListener('click', rowClick, true);
+
+		title.click();
+
+		document.removeEventListener('click', rowClick, true);
+		expect(rowClick).not.toHaveBeenCalled();
+	});
+
 	it('knows which block the edit is in', () => {
 		setup('Hello');
 

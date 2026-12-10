@@ -1,14 +1,13 @@
-import observeRect from '@reach/observe-rect';
 import { EditableStore } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
+import { RectTracker } from './rect-tracker.ts';
 import type { PresenceData, PresenceMessage, PresenceUser } from './types/index.ts';
-
-type Observer = { observe(): void; unobserve(): void };
 
 /**
  * Shows who else is editing the page: a frame in their color around the block they're on, a tag with
- * their name, and an outline on the field they're editing. Rebuilt whenever presence or the page changes.
+ * their name, and an outline on the field they're editing. Rebuilt when presence or the elements it's
+ * drawn on change; the page re-rendering around them doesn't rebuild it.
  */
 export class PresenceOverlay {
 	private static readonly STYLE_ID = 'directus-visual-editing-presence-style';
@@ -20,7 +19,9 @@ export class PresenceOverlay {
 	private static data: PresenceData = {};
 	private static scale = 1;
 	private static container: HTMLElement | null = null;
-	private static observers: Observer[] = [];
+	private static observers: (() => void)[] = [];
+	/** What's drawn now: the presence data and the elements it's on, to skip a rebuild that changes nothing */
+	private static drawn: { json: string; elements: (Element | null)[] } | null = null;
 
 	static set(message: PresenceMessage) {
 		PresenceOverlay.data = message?.blocks ?? {};
@@ -29,20 +30,35 @@ export class PresenceOverlay {
 	}
 
 	static render() {
+		const entries = Object.entries(PresenceOverlay.data)
+			.flatMap(([key, rows]) => Object.entries(rows).map(([row, users]) => ({ key, row, users })))
+			.flatMap((entry) => {
+				const element = entry.users.length ? ListStore.getItemByKey(entry.key)?.getRow(entry.row) : null;
+				if (!element) return [];
+
+				const fields = entry.users.map((user) => (user.field ? PresenceOverlay.findField(element, user.field) : null));
+				return [{ ...entry, element, fields }];
+			});
+
+		const json = JSON.stringify([PresenceOverlay.scale, entries.map(({ key, row, users }) => [key, row, users])]);
+		const elements = entries.flatMap(({ element, fields }) => [element, ...fields]);
+		const drawn = PresenceOverlay.drawn;
+
+		const unchanged =
+			drawn?.json === json &&
+			drawn.elements.length === elements.length &&
+			drawn.elements.every((element, i) => element === elements[i]) &&
+			(!entries.length || !!PresenceOverlay.container?.isConnected);
+
+		if (unchanged) return;
+
 		PresenceOverlay.clear();
-
-		const entries = Object.entries(PresenceOverlay.data).flatMap(([key, rows]) =>
-			Object.entries(rows).map(([row, users]) => ({ key, row, users })),
-		);
-
-		if (!entries.some(({ users }) => users.length)) return;
+		PresenceOverlay.drawn = { json, elements };
+		if (!entries.length) return;
 
 		const container = PresenceOverlay.getContainer();
 
-		for (const { key, row, users } of entries) {
-			const element = ListStore.getItemByKey(key)?.getRow(row);
-			if (!element || !users.length) continue;
-
+		for (const { users, element, fields } of entries) {
 			const first = users[0]!;
 			const frame = PresenceOverlay.make('div', 'frame', first.color);
 			const tag = PresenceOverlay.make('div', 'tag', first.color);
@@ -59,10 +75,8 @@ export class PresenceOverlay {
 				tag.style.transform = `translate(${rect.left + 4 * size}px, ${Math.max(0, rect.top - 26 * size)}px) scale(${size})`;
 			});
 
-			for (const user of users) {
-				if (!user.field) continue;
-
-				const field = PresenceOverlay.findField(element, user.field);
+			for (const [i, user] of users.entries()) {
+				const field = fields[i];
 				if (!field) continue;
 
 				const outline = PresenceOverlay.make('div', 'field', user.color);
@@ -123,17 +137,14 @@ export class PresenceOverlay {
 	}
 
 	private static follow(element: Element, update: (rect: DOMRect) => void) {
-		// @ts-expect-error
-		const observer = observeRect(element, update) as Observer;
-		observer.observe();
-		PresenceOverlay.observers.push(observer);
-		update(element.getBoundingClientRect());
+		PresenceOverlay.observers.push(RectTracker.observe(element, update));
 	}
 
 	private static clear() {
-		PresenceOverlay.observers.forEach((observer) => observer.unobserve());
+		PresenceOverlay.observers.forEach((unobserve) => unobserve());
 		PresenceOverlay.observers = [];
 		PresenceOverlay.container?.replaceChildren();
+		PresenceOverlay.drawn = null;
 	}
 
 	private static make(tag: 'div', part: string, color: string) {

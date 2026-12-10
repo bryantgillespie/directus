@@ -1,8 +1,18 @@
+import { InvalidPayloadError, UnprocessableContentError } from '@directus/errors';
 import type { PrimaryKey, SchemaOverview } from '@directus/types';
 import { getRelationInfo } from '@directus/utils';
 import { isPlainObject } from 'lodash-es';
 
 type Change = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
+
+/** Most rows one save may change in one relational field, so a huge payload can't hold the version lock for long */
+export const MAX_CHANGE_ENTRIES = 1000;
+
+/**
+ * Starts the reason of the error a merge throws when a save's sort values collide with rows another save added
+ * since it read the list. The caller reads the list again and retries.
+ */
+export const SORT_CONFLICT_REASON = 'Sort conflict';
 
 /**
  * Merges an incoming version delta into the stored one, so savers can send just their own change to a
@@ -27,7 +37,13 @@ export function mergeDelta(
 			result[field] = {
 				...current,
 				...value,
-				...mergeChange(schema, relation.collection, toChange(current), toChange(value)),
+				...mergeChange(
+					schema,
+					relation.collection,
+					toChange(current),
+					toChange(value),
+					relation.meta?.sort_field ?? null,
+				),
 			};
 
 			continue;
@@ -55,40 +71,123 @@ export function mergeDelta(
 	return result;
 }
 
-function mergeChange(schema: SchemaOverview, collection: string, base: Change, incoming: Change): Change {
+function mergeChange(
+	schema: SchemaOverview,
+	collection: string,
+	base: Change,
+	incoming: Change,
+	sortField: string | null,
+): Change {
 	const primaryKey = schema.collections[collection]?.primary ?? 'id';
+
+	if (incoming.create.length + incoming.update.length + incoming.delete.length > MAX_CHANGE_ENTRIES) {
+		throw new InvalidPayloadError({ reason: `A change can't hold more than ${MAX_CHANGE_ENTRIES} rows` });
+	}
+
+	const idOf = (entry: unknown) =>
+		isPlainObject(entry) && (entry as Record<string, any>)[primaryKey] != null
+			? String((entry as Record<string, any>)[primaryKey])
+			: null;
+
 	const create = [...base.create];
 	const update = [...base.update];
+	const createIndex = new Map<string, number>();
+	const updateIndex = new Map<string, number>();
 
-	const findIn = (entries: Record<string, any>[], id: unknown) =>
-		id == null ? -1 : entries.findIndex((other) => isPlainObject(other) && String(other[primaryKey]) === String(id));
+	create.forEach((entry, index) => {
+		const id = idOf(entry);
+		if (id !== null) createIndex.set(id, index);
+	});
+
+	update.forEach((entry, index) => {
+		const id = idOf(entry);
+		if (id !== null) updateIndex.set(id, index);
+	});
+
+	assertSortsFree(base, incoming, sortField, idOf);
 
 	for (const entry of incoming.create) {
-		const index = findIn(create, entry?.[primaryKey]);
-		if (index !== -1) create[index] = mergeDelta(schema, collection, create[index]!, entry);
-		else create.push(entry);
+		const id = idOf(entry);
+		const index = id === null ? undefined : createIndex.get(id);
+
+		if (index !== undefined) {
+			create[index] = mergeDelta(schema, collection, create[index]!, entry);
+		} else {
+			if (id !== null) createIndex.set(id, create.length);
+			create.push(entry);
+		}
 	}
 
 	for (const entry of incoming.update) {
-		const createIndex = findIn(create, entry?.[primaryKey]);
-		const updateIndex = findIn(update, entry?.[primaryKey]);
+		const id = idOf(entry);
+		const inCreate = id === null ? undefined : createIndex.get(id);
+		const inUpdate = id === null ? undefined : updateIndex.get(id);
 
-		if (createIndex !== -1) create[createIndex] = mergeDelta(schema, collection, create[createIndex]!, entry);
-		else if (updateIndex !== -1) update[updateIndex] = mergeDelta(schema, collection, update[updateIndex]!, entry);
-		else update.push(entry);
+		if (inCreate !== undefined) {
+			create[inCreate] = mergeDelta(schema, collection, create[inCreate]!, entry);
+		} else if (inUpdate !== undefined) {
+			update[inUpdate] = mergeDelta(schema, collection, update[inUpdate]!, entry);
+		} else {
+			if (id !== null) updateIndex.set(id, update.length);
+			update.push(entry);
+		}
 	}
 
-	const deleted = [...new Set([...base.delete, ...incoming.delete].map(String))];
-	const isDeleted = (entry: Record<string, any>) => isPlainObject(entry) && deleted.includes(String(entry[primaryKey]));
+	// A row this save creates or updates is back, e.g. an undone delete; this save's own deletes still win
+	const revived = new Set([...incoming.create, ...incoming.update].map(idOf).filter((id): id is string => id !== null));
+
+	const deleted = new Map<string, PrimaryKey>();
+
+	for (const id of base.delete) if (!revived.has(String(id))) deleted.set(String(id), id);
+	for (const id of incoming.delete) deleted.set(String(id), id);
+
+	const isDeleted = (entry: Record<string, any>) => {
+		const id = idOf(entry);
+		return id !== null && deleted.has(id);
+	};
 
 	return {
 		// Deleting a row the version created just drops its create; there's nothing to delete on promote
 		create: create.filter((entry) => !isDeleted(entry)),
 		update: update.filter((entry) => !isDeleted(entry)),
-		delete: [...base.delete, ...incoming.delete]
-			.filter((id, index, all) => all.findIndex((other) => String(other) === String(id)) === index)
-			.filter((id) => findIn(create, id) === -1),
+		delete: [...deleted].filter(([id]) => !createIndex.has(id)).map(([, id]) => id),
 	};
+}
+
+/**
+ * A save that sets sort values sends them for every row it knew of. A row another save stored since, holding one
+ * of those sort values, would end up sharing it, so the save is refused for the caller to retry on a fresh read.
+ */
+function assertSortsFree(
+	base: Change,
+	incoming: Change,
+	sortField: string | null,
+	idOf: (entry: unknown) => string | null,
+) {
+	if (!sortField) return;
+
+	const sorted = [...incoming.create, ...incoming.update].filter(
+		(entry) => isPlainObject(entry) && entry[sortField] != null,
+	);
+
+	if (!sorted.length) return;
+
+	const known = new Set(sorted.map(idOf).filter((id): id is string => id !== null));
+	const taken = new Set(sorted.map((entry) => String(entry[sortField])));
+	const removed = new Set(incoming.delete.map(String));
+
+	const collides = [...base.create, ...base.update].some((entry) => {
+		if (!isPlainObject(entry) || entry[sortField] == null) return false;
+		const id = idOf(entry);
+		if (id !== null && (known.has(id) || removed.has(id))) return false;
+		return taken.has(String(entry[sortField]));
+	});
+
+	if (collides) {
+		throw new UnprocessableContentError({
+			reason: `${SORT_CONFLICT_REASON}: the list changed since it was read`,
+		});
+	}
 }
 
 /**

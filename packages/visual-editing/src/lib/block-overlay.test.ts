@@ -41,4 +41,20 @@ describe('BlockOverlay.applyOrder', () => {
 		expect(document.getElementById('a')!.style.transform).toBe('translate(0px, 100px)');
 		expect(document.getElementById('hidden')!.style.transform).toBe('');
 	});
+
+	it("drops the transforms once the rows change, even to an order that isn't the dropped one", async () => {
+		setup();
+
+		BlockOverlay.applyOrder({ key: 'page', rows: ['c', 'hidden', 'a'] });
+		expect(document.getElementById('a')!.style.transform).not.toBe('');
+
+		// A collaborator's insert re-renders the list before this drop's save lands
+		const inserted = document.createElement('section');
+		inserted.dataset['directusRow'] = 'b';
+		document.getElementById('page')!.prepend(inserted);
+		await Promise.resolve();
+
+		expect(document.getElementById('a')!.style.transform).toBe('');
+		expect(document.getElementById('c')!.style.transform).toBe('');
+	});
 });

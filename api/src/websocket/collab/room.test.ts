@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { SchemaBuilder } from '@directus/schema-builder';
 import type { WebSocketClient } from '@directus/types';
 import { merge } from 'lodash-es';
@@ -1623,9 +1623,13 @@ describe('getRoomHash', () => {
 		expect(getRoomHash('abc', 123, null)).toEqual(getRoomHash('abc', '123', null));
 	});
 
-	test('keys containing the separator do not collide', () => {
-		expect(getRoomHash('a-', 'b', null)).not.toEqual(getRoomHash('a', '-b', null));
-		expect(getRoomHash('abc', '1', 'v-1')).not.toEqual(getRoomHash('abc', '1-v', '1'));
+	test('keeps the existing ids of rooms without a scope', () => {
+		expect(getRoomHash('abc', '123', 'v1')).toEqual(createHash('sha256').update('abc-123-v1').digest('hex'));
+		expect(getRoomHash('abc', '123', null)).toEqual(createHash('sha256').update('abc-123-').digest('hex'));
+	});
+
+	test('scoped keys containing the separator do not collide', () => {
+		expect(getRoomHash('a-', 'b', null, 's')).not.toEqual(getRoomHash('a', '-b', null, 's'));
 	});
 
 	test('unique for scope', () => {
@@ -1743,6 +1747,74 @@ describe('scoped room', () => {
 		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
 
 		expect(mockData.get(`${uid}:changes`)).toEqual({ cards: pending });
+	});
+
+	test('a nested value counts as saved even though the draft stamps it', async () => {
+		const { room, uid, item } = await createScopedRoom({ meta: { label: 'Saved' } });
+
+		mockDraft({
+			blocks: { update: [blockEntry({ id: item, meta: { label: 'Saved', _user: 'u', _date: 'd' } })] },
+		});
+
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+
+		expect(mockData.get(`${uid}:changes`)).toEqual({});
+	});
+
+	test('uses the draft the handler already read', async () => {
+		const { room, uid, item } = await createScopedRoom({ title: 'Saved' });
+		const readOne = vi.fn().mockResolvedValue({ collection: 'pages', item: 'page-1' });
+		vi.mocked(getService).mockReturnValue({ readOne } as any);
+
+		await room.onScopeSave({
+			collection: 'pages',
+			delta: { blocks: { update: [blockEntry({ id: item, title: 'Saved' })] } },
+		});
+
+		// Only the draft's owner is looked up, for the access check, not the whole draft
+		expect(readOne).not.toHaveBeenCalledWith(pageVersion);
+		expect(mockData.get(`${uid}:changes`)).toEqual({});
+	});
+
+	test('sends nothing to someone who can no longer read the draft', async () => {
+		const { room, item } = await createScopedRoom({ title: 'Saved' });
+
+		vi.mocked(verifyPermissions).mockImplementation(async (_accountability, collection) =>
+			collection === 'directus_versions' ? null : ['*'],
+		);
+
+		vi.mocked(mockMessenger.sendClient).mockClear();
+
+		await room.onScopeSave({
+			collection: 'pages',
+			delta: { blocks: { update: [blockEntry({ id: item, title: 'Saved' })] } },
+		});
+
+		expect(mockMessenger.sendClient).not.toHaveBeenCalled();
+
+		vi.mocked(verifyPermissions).mockResolvedValue(['*']);
+	});
+
+	test('only names cleared fields the recipient may read', async () => {
+		const { room, item } = await createScopedRoom({ title: 'Saved', secret: 'Saved too' });
+
+		vi.mocked(verifyPermissions).mockImplementation(async (_accountability, collection) =>
+			collection === 'block' ? ['title'] : ['*'],
+		);
+
+		vi.mocked(mockMessenger.sendClient).mockClear();
+
+		await room.onScopeSave({
+			collection: 'pages',
+			delta: { blocks: { update: [blockEntry({ id: item, title: 'Saved', secret: 'Saved too' })] } },
+		});
+
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
+			'abc',
+			expect.objectContaining({ action: 'discard', fields: ['title'] }),
+		);
+
+		vi.mocked(verifyPermissions).mockResolvedValue(['*']);
 	});
 
 	test('deleting the draft closes the room', async () => {

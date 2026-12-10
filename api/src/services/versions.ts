@@ -14,6 +14,7 @@ import {
 	type PrimaryKey,
 	type Query,
 	type QueryOptions,
+	type SchemaOverview,
 } from '@directus/types';
 import { deepMapWithSchema, getRelationInfo } from '@directus/utils';
 import Joi from 'joi';
@@ -328,12 +329,19 @@ export class VersionsService extends ItemsService<ContentVersion> {
 	async save(
 		key: PrimaryKey,
 		delta: Partial<Item>,
-		opts?: { patchRevision?: boolean; mergeChanges?: boolean; bypassEmitAction?: MutationOptions['bypassEmitAction'] },
+		opts?: {
+			patchRevision?: boolean;
+			mergeChanges?: boolean;
+			bypassEmitAction?: MutationOptions['bypassEmitAction'];
+			/** Internal: the caller already ran `authorizeSave` for this save */
+			authorized?: boolean;
+		},
 	): Promise<Partial<Item>> {
 		if (opts?.mergeChanges && !this.knex.isTransaction) {
 			// Checks access (and a valid key) outside the transaction. A read inside it before the lock would fix
 			// MySQL's snapshot early, and the merge would then miss a save committed while this one waited.
-			await super.readOne(key, { fields: ['id'] });
+			const { collection, item } = await super.readOne(key, { fields: ['id', 'collection', 'item'] });
+			await this.authorizeSave(collection, item, delta);
 
 			// Events and the cache clear wait for the commit, so listeners never read the version before it changed
 			let events: ActionEventParams[] = [];
@@ -346,12 +354,12 @@ export class VersionsService extends ItemsService<ContentVersion> {
 				return new VersionsService({ schema: this.schema, accountability: this.accountability, knex: trx }).save(
 					key,
 					delta,
-					{ ...opts, bypassEmitAction: (event) => attempt.push(event) },
+					{ ...opts, authorized: true, bypassEmitAction: (event) => attempt.push(event) },
 				);
 			});
 
 			const { cache } = getCache();
-			if (shouldClearCache(cache, undefined, this.collection)) await cache.clear();
+			if (shouldClearCache(cache, undefined, collection)) await cache.clear();
 
 			for (const event of events) emitter.emitAction(event.event, event.meta, event.context);
 
@@ -380,6 +388,8 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		});
 
 		const { item, collection, delta: existingDelta } = version;
+
+		if (!opts?.authorized) await this.authorizeSave(collection, item, delta);
 
 		const collectionInfo = getCollectionFromSchema(this.schema, collection);
 
@@ -497,6 +507,39 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		}
 
 		return finalVersionDelta;
+	}
+
+	/**
+	 * A save may only touch what the caller could read and edit directly: the version's item and the fields the
+	 * change sets on it, and the collections of related rows it creates, updates, or deletes. Promoting checks the
+	 * final write again with the promoter's permissions.
+	 */
+	private async authorizeSave(collection: string, item: PrimaryKey | null, delta: Partial<Item>) {
+		if (!this.accountability || this.accountability.admin) return;
+
+		const context = { schema: this.schema, knex: this.knex };
+		const accountability = this.accountability;
+		const collectionInfo = this.schema.collections[collection];
+
+		const fields = Object.keys(delta ?? {}).filter(
+			(field) => field in (collectionInfo?.fields ?? {}) && field !== collectionInfo?.primary,
+		);
+		const primaryKeys = item ? [item] : undefined;
+
+		await validateAccess({ accountability, action: 'read', collection, ...(primaryKeys && { primaryKeys }) }, context);
+
+		await validateAccess(
+			{ accountability, action: item ? 'update' : 'create', collection, fields, ...(primaryKeys && { primaryKeys }) },
+			context,
+		);
+
+		const nested = new Set<string>();
+		collectRelatedActions(this.schema, collection, delta, nested);
+
+		for (const entry of nested) {
+			const [action, related] = entry.split(':') as ['create' | 'update' | 'delete', string];
+			await validateAccess({ accountability, action, collection: related }, context);
+		}
 	}
 
 	async promote(version: PrimaryKey, opts?: { mainHash: string; fields?: string[] }) {
@@ -710,5 +753,52 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			{ collection: version.collection, schema: this.schema },
 			{ mapNonExistentFields: true, detailedUpdateSyntax: true },
 		);
+	}
+}
+
+/**
+ * The related collections a delta writes to and how, as "action:collection" (e.g. "create:blocks"), following
+ * relational changes and nested related items down through the schema.
+ */
+function collectRelatedActions(
+	schema: SchemaOverview,
+	collection: string,
+	value: unknown,
+	found: Set<string>,
+	depth = 0,
+) {
+	if (!isPlainObject(value) || depth > 10) return;
+
+	for (const [field, nested] of Object.entries(value as Record<string, unknown>)) {
+		const { relation, relationType } = getRelationInfo(schema.relations, collection, field);
+		if (!relation || !relationType) continue;
+
+		let related: unknown = null;
+		if (relationType === 'o2m') related = relation.collection;
+		if (relationType === 'm2o') related = relation.related_collection;
+		if (relationType === 'a2o') related = (value as Record<string, unknown>)[relation.meta!.one_collection_field!];
+		if (typeof related !== 'string' || !(related in schema.collections)) continue;
+
+		const entries: [string, unknown][] = [];
+
+		if (isPlainObject(nested) && ALTERATION_ACTIONS.some((action) => Array.isArray((nested as any)[action]))) {
+			for (const action of ALTERATION_ACTIONS) {
+				for (const entry of ((nested as any)[action] ?? []) as unknown[]) entries.push([action, entry]);
+			}
+		} else if (Array.isArray(nested)) {
+			for (const entry of nested) entries.push(['update', entry]);
+		} else if (isPlainObject(nested)) {
+			const primaryKey = schema.collections[related]!.primary;
+			entries.push([(nested as Record<string, unknown>)[primaryKey] != null ? 'update' : 'create', nested]);
+		}
+
+		// Removing a row from a one-to-many only unlinks it unless the relation deletes deselected rows
+		const removes = relationType === 'o2m' && relation.meta?.one_deselect_action === 'delete' ? 'delete' : 'update';
+
+		for (const [listed, entry] of entries) {
+			const action = listed === 'delete' ? removes : listed;
+			found.add(`${action}:${related}`);
+			collectRelatedActions(schema, related, entry, found, depth + 1);
+		}
 	}
 }
