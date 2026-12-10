@@ -91,12 +91,16 @@ export const PageContext = z.object({
 export type PageContext = z.infer<typeof PageContext>;
 
 export const VisualEditorContext = z.object({
-	page: z.object({
-		collection: z.string(),
-		item: z.union([z.string(), z.number()]),
-		title: z.string().optional(),
-		version: z.string().nullable(),
-	}),
+	/** Null until the site reports its blocks */
+	page: z
+		.object({
+			collection: z.string(),
+			item: z.union([z.string(), z.number()]),
+			title: z.string().optional(),
+			version: z.string().nullable(),
+		})
+		.nullable(),
+	version: z.string().nullable().optional(),
 	selected: z
 		.object({
 			collection: z.string(),

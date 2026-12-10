@@ -636,7 +636,9 @@ describe('items tool', () => {
 
 					vi.mocked(CollectionsService).mockImplementation(function () {
 						return {
-							readOne: vi.fn(async (collection) => ({ meta: { versioning: ['pages', 'settings'].includes(collection) } })),
+							readOne: vi.fn(async (collection) => ({
+								meta: { versioning: ['pages', 'settings'].includes(collection) },
+							})),
 						} as unknown as CollectionsService;
 					});
 
@@ -687,6 +689,59 @@ describe('items tool', () => {
 
 					expect(mockItemsService.updateMany).not.toHaveBeenCalled();
 					expect(mockVersionsService.save).not.toHaveBeenCalled();
+				});
+
+				describe('draft showing but the page is unknown', () => {
+					const unknownPage = (version: string | null) => ({
+						page: { path: '/visual/http://localhost:3000/' },
+						visualEditor: { page: null, version, selected: null },
+					});
+
+					test.each(['create', 'update', 'delete'] as const)(
+						'refuses to %s a block that can sit under a versioned page',
+						async (action) => {
+							const args = {
+								create: { action, collection: 'block_cards', data: { title: 'AI' } },
+								update: { action, collection: 'block_cards', keys: [12], data: { title: 'AI' } },
+								delete: { action, collection: 'block_cards', keys: [12] },
+							}[action];
+
+							await expect(
+								items.handler({
+									args: args as any,
+									schema: nestedSchema,
+									accountability: mockAccountability,
+									context: unknownPage('draft'),
+								}),
+							).rejects.toThrow('DRAFT_PAGE_UNKNOWN');
+
+							expect(mockItemsService.createMany).not.toHaveBeenCalled();
+							expect(mockItemsService.updateMany).not.toHaveBeenCalled();
+							expect(mockItemsService.deleteMany).not.toHaveBeenCalled();
+						},
+					);
+
+					test('still reads', async () => {
+						await items.handler({
+							args: { action: 'read', collection: 'block_cards' },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: unknownPage('draft'),
+						});
+
+						expect(mockItemsService.readByQuery).toHaveBeenCalled();
+					});
+
+					test('writes live on the published view', async () => {
+						await items.handler({
+							args: { action: 'update', collection: 'block_cards', keys: [12], data: { title: 'AI' } },
+							schema: nestedSchema,
+							accountability: mockAccountability,
+							context: unknownPage(null),
+						});
+
+						expect(mockItemsService.updateMany).toHaveBeenCalledWith([12], { title: 'AI' });
+					});
 				});
 
 				test('finding the block reads the published page without creating an empty draft', async () => {

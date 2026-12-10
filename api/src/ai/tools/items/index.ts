@@ -37,6 +37,7 @@ import { buildSanitizedQueryFromArgs } from '../utils.js';
 const ITEM_TOOL_REFUSAL = {
 	NO_KEYS: 'NO_KEYS',
 	NO_PUBLISHED_SINGLETON: 'NO_PUBLISHED_SINGLETON',
+	DRAFT_PAGE_UNKNOWN: 'DRAFT_PAGE_UNKNOWN',
 } as const;
 
 const PartialItemInputSchema = z.strictObject({
@@ -119,6 +120,18 @@ export const items = defineTool<z.infer<typeof ItemsValidateSchema>>({
 		const collectionHasVersioning = createCollectionVersioningResolver(schema, accountability);
 		const versionsService = new VersionsService({ schema, accountability });
 		const readParent = createParentReader(versionsService, schema, accountability);
+
+		if (
+			args.action !== 'read' &&
+			(await writesUnderUnknownDraftPage(args.collection, context, collectionHasVersioning, schema))
+		) {
+			throw new InvalidPayloadError({
+				reason: formatVersioningRefusal(
+					ITEM_TOOL_REFUSAL.DRAFT_PAGE_UNKNOWN,
+					'The visual editor shows a draft but the site has not reported which page it is, so this change could reach the published page. Ask the user to turn on editing in the visual editor, then try again.',
+				),
+			});
+		}
 
 		// A singleton has one row, so creating it is an update; both go through the same draft checks
 		if (isSingleton && (args.action === 'create' || args.action === 'update')) {
@@ -489,6 +502,29 @@ function createCollectionVersioningResolver(schema: SchemaOverview, accountabili
 /** The visual editor sends the page and version it shows. Elsewhere, the open route is the page. */
 function getContextPage(context: ChatContext | undefined) {
 	return context?.visualEditor?.page ?? context?.page;
+}
+
+/**
+ * The editor shows a draft but doesn't know the page yet (e.g. the site's script isn't running). A plain
+ * collection that can sit under a versioned one can't be routed to that draft, so writing it would go live.
+ */
+async function writesUnderUnknownDraftPage(
+	collection: string,
+	context: ChatContext | undefined,
+	collectionHasVersioning: (collection: string) => Promise<boolean>,
+	schema: SchemaOverview,
+) {
+	const editor = context?.visualEditor;
+	if (!editor || editor.page || !isDraftVersionKey(editor.version)) return false;
+	if (await collectionHasVersioning(collection)) return false;
+
+	for (const parent of Object.keys(schema.collections)) {
+		if (parent === collection || isSystemCollection(parent)) continue;
+		if (findParentRelationPaths(schema, parent, collection).length === 0) continue;
+		if (await collectionHasVersioning(parent)) return true;
+	}
+
+	return false;
 }
 
 /**

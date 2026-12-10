@@ -365,6 +365,15 @@ describe('formatContextForSystemPrompt', () => {
 		expect(result).not.toContain('a@example.com');
 	});
 
+	test('says the page is unknown before the site reports it', () => {
+		const result = formatContextForSystemPrompt({
+			visualEditor: { page: null, version: 'draft', selected: null },
+		});
+
+		expect(result).toContain('on the "draft" version');
+		expect(result).toContain("the site hasn't reported which page it shows");
+	});
+
 	test('says when no block is selected on the published page', () => {
 		const result = formatContextForSystemPrompt({
 			visualEditor: { page: { collection: 'pages', item: 'p1', version: null }, selected: null },

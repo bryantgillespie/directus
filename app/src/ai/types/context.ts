@@ -9,7 +9,9 @@ export interface PromptContextData {
 
 /** What the visual editor shows: the page, its version, and the block the user has selected */
 export interface VisualEditorContext {
-	page: { collection: string; item: string | number; title?: string; version: string | null };
+	/** Null until the site reports its blocks; `version` still says a draft is showing */
+	page: { collection: string; item: string | number; title?: string; version: string | null } | null;
+	version?: string | null;
 	selected: { collection: string; item: string | number; label: string; values: Record<string, unknown> | null } | null;
 }
 

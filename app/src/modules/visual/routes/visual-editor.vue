@@ -241,7 +241,10 @@ const aiContextStore = useAiContextStore();
 
 aiContextStore.visualEditorContext = async () => {
 	const root = rootList.value;
-	if (!root) return null;
+	const version = selectedVersion.value?.key ?? null;
+
+	// Without the site's blocks the page is unknown, but the server still has to know a draft is showing
+	if (!root) return version ? { page: null, version, selected: null } : null;
 
 	const target = blocks.selected.value ? fieldsTarget.value : null;
 
@@ -389,7 +392,15 @@ function onFieldsPreview(changes: Record<string, any>) {
 }
 
 /** Unsaved changes shown on the site, cut down to what it may see (see previewableChanges) */
-function sendPreview({ collection, item, changes }: { collection: string; item: PrimaryKey; changes: Record<string, any> }) {
+function sendPreview({
+	collection,
+	item,
+	changes,
+}: {
+	collection: string;
+	item: PrimaryKey;
+	changes: Record<string, any>;
+}) {
 	editingLayer.value?.sendPreview({
 		collection,
 		item,
