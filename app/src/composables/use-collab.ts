@@ -48,9 +48,9 @@ type MessageHandlerMap = {
 const SESSION_COLOR_KEY = 'collab-color';
 
 /** Users by id, shared by every room so a page with a room per block asks for each user once. Cleared on reconnect. */
-const userInfos = new Map<string, Promise<CollabUserInfo | undefined>>();
+const userInfos = new Map<string, Promise<CollabUserFields | undefined>>();
 
-function readUserInfos(ids: string[]): Promise<(CollabUserInfo | undefined)[]> {
+function readUserInfos(ids: string[]): Promise<(CollabUserFields | undefined)[]> {
 	const missing = [...new Set(ids)].filter((id) => !userInfos.has(id));
 
 	if (missing.length) {
@@ -61,7 +61,7 @@ function readUserInfos(ids: string[]): Promise<(CollabUserInfo | undefined)[]> {
 					fields: ['id', 'first_name', 'last_name', { avatar: ['id', 'modified_on'] }],
 				}),
 			)
-			.then((infos) => infos as CollabUserInfo[]);
+			.then((infos) => infos as CollabUserFields[]);
 
 		for (const id of missing) {
 			userInfos.set(
@@ -104,6 +104,14 @@ export type CollabUser = {
 	connection: ClientID;
 	color: Color;
 	avatar?: Avatar;
+};
+
+/** What a user read returns; nullable fields, unlike CollabUser */
+type CollabUserFields = {
+	id: string;
+	first_name?: string | null;
+	last_name?: string | null;
+	avatar?: { id: string; modified_on: string } | null;
 };
 
 export type CollabFieldContext = {
