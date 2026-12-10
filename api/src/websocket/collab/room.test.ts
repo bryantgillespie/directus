@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { SchemaBuilder } from '@directus/schema-builder';
 import type { WebSocketClient } from '@directus/types';
 import { merge } from 'lodash-es';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -7,7 +8,7 @@ import { getSchema } from '../../utils/get-schema.js';
 import { getService } from '../../utils/get-service.js';
 import { sanitizePayload } from './payload-permissions.js';
 import { permissionCache } from './permissions-cache.js';
-import { getRoomHash, Room, RoomManager } from './room.js';
+import { findItemValues, getRoomHash, Room, RoomManager } from './room.js';
 import { verifyPermissions } from './verify-permissions.js';
 
 vi.mock('../../database/index.js', () => ({
@@ -1621,47 +1622,160 @@ describe('getRoomHash', () => {
 		expect(getRoomHash('abc', '123', null)).toEqual(getRoomHash('abc', 123, null));
 		expect(getRoomHash('abc', 123, null)).toEqual(getRoomHash('abc', '123', null));
 	});
+
+	test('keys containing the separator do not collide', () => {
+		expect(getRoomHash('a-', 'b', null)).not.toEqual(getRoomHash('a', '-b', null));
+		expect(getRoomHash('abc', '1', 'v-1')).not.toEqual(getRoomHash('abc', '1-v', '1'));
+	});
+
+	test('unique for scope', () => {
+		expect(getRoomHash('abc', '123', null, 's1')).not.toEqual(getRoomHash('abc', '123', null));
+		expect(getRoomHash('abc', '123', null, 's1')).not.toEqual(getRoomHash('abc', '123', null, 's2'));
+	});
 });
 
-describe('numeric primary keys', () => {
-	test('create room', () => {
-		const room = new Room('abc', 'test', 123, null, {});
-		expect(room.item).toBe(123);
-	});
+const pageSchema = new SchemaBuilder()
+	.collection('pages', (c) => {
+		c.field('id').id();
+		c.field('blocks').m2a(['block', 'other']);
+	})
+	.collection('block', (c) => {
+		c.field('id').id();
+		c.field('title').string();
+		c.field('subtitle').string();
+		c.field('cards').o2m('cards', 'block');
+	})
+	.collection('other', (c) => {
+		c.field('id').id();
+		c.field('title').string();
+	})
+	.collection('cards', (c) => {
+		c.field('id').id();
+		c.field('block').m2o('block');
+		c.field('name').string();
+	})
+	.build();
 
-	test('update with numeric id', async () => {
-		const roomManager = new RoomManager(mockMessenger);
-		const room = await roomManager.createRoom('posts', 123, null);
-		const clientA = mockWebSocketClient({ uid: 'abc' });
+const blockEntry = (item: Record<string, unknown>, collection = 'block') => ({ id: 1, collection, item });
 
-		await room.join(clientA);
+describe('scoped room', () => {
+	const pageVersion = 'page-draft';
 
+	async function createScopedRoom(changes: Record<string, unknown>) {
+		const item = getTestItem();
+		const uid = getRoomHash('block', item, null, pageVersion);
+		const room = new Room(uid, 'block', item, null, {}, mockMessenger, pageVersion);
+		await room.ensureInitialized();
+		await room.join(mockWebSocketClient({ uid: 'abc' }));
+		mockData.set(`${uid}:changes`, changes);
+		vi.mocked(getSchema).mockResolvedValue(pageSchema);
+		return { room, uid, item };
+	}
+
+	function mockDraft(delta: Record<string, unknown>) {
 		vi.mocked(getService).mockReturnValue({
-			readOne: vi.fn().mockResolvedValue({ id: 123, title: 'Updated' }),
+			readOne: vi.fn().mockResolvedValue({ collection: 'pages', delta }),
 		} as any);
+	}
 
-		await room.onUpdateHandler({ keys: [123], collection: 'posts' }, {
-			accountability: { user: 'external-user' },
-		} as any);
+	test('a draft save clears only the changes the draft now holds for the item', async () => {
+		const { room, uid, item } = await createScopedRoom({ title: 'Saved', subtitle: 'Still typing' });
+
+		mockDraft({ blocks: { update: [blockEntry({ id: item, title: 'Saved', subtitle: 'Old' })] } });
+
+		vi.mocked(mockMessenger.sendClient).mockClear();
+
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+
+		expect(mockData.get(`${uid}:changes`)).toEqual({ subtitle: 'Still typing' });
+
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
+			'abc',
+			expect.objectContaining({ action: 'discard', fields: ['title'] }),
+		);
 
 		expect(mockMessenger.sendClient).toHaveBeenCalledWith('abc', expect.objectContaining({ action: 'save' }));
 	});
 
-	test('update with mixed types', async () => {
-		const roomManager = new RoomManager(mockMessenger);
-		const room = await roomManager.createRoom('posts', 123, null);
-		const clientA = mockWebSocketClient({ uid: 'abc' });
+	test('a draft save for other blocks keeps the item changes', async () => {
+		const { room, uid } = await createScopedRoom({ title: 'Typing' });
 
-		await room.join(clientA);
+		mockDraft({ blocks: { update: [blockEntry({ id: 'another-block', title: 'Typing' })] } });
 
-		vi.mocked(getService).mockReturnValue({
-			readOne: vi.fn().mockResolvedValue({ id: 123, title: 'Updated' }),
-		} as any);
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
 
-		await room.onUpdateHandler({ keys: ['123'], collection: 'posts' }, {
-			accountability: { user: 'external-user' },
-		} as any);
+		expect(mockData.get(`${uid}:changes`)).toEqual({ title: 'Typing' });
+	});
 
-		expect(mockMessenger.sendClient).toHaveBeenCalledWith('abc', expect.objectContaining({ action: 'save' }));
+	test("a saved row in another collection with the same key doesn't clear the item changes", async () => {
+		const { room, uid, item } = await createScopedRoom({ title: 'Sale' });
+
+		mockDraft({ blocks: { update: [blockEntry({ id: item, title: 'Sale' }, 'other')] } });
+
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+
+		expect(mockData.get(`${uid}:changes`)).toEqual({ title: 'Sale' });
+	});
+
+	test('a relational change clears only once the draft holds all of it', async () => {
+		const pending = { create: [{ name: 'Mine' }], update: [], delete: [] };
+		const { room, uid, item } = await createScopedRoom({ cards: pending });
+
+		mockDraft({ blocks: { update: [blockEntry({ id: item, cards: { create: [{ name: 'Theirs' }] } })] } });
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+		expect(mockData.get(`${uid}:changes`)).toEqual({ cards: pending });
+
+		mockDraft({
+			blocks: {
+				update: [blockEntry({ id: item, cards: { create: [{ name: 'Theirs' }, { name: 'Mine', _user: 'u' }] } })],
+			},
+		});
+
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+		expect(mockData.get(`${uid}:changes`)).toEqual({});
+	});
+
+	test('one stored new row only accounts for one identical pending new row', async () => {
+		const pending = { create: [{ name: 'New' }, { name: 'New' }], update: [], delete: [] };
+		const { room, uid, item } = await createScopedRoom({ cards: pending });
+
+		mockDraft({ blocks: { update: [blockEntry({ id: item, cards: { create: [{ name: 'New' }] } })] } });
+		await room.onUpdateHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+
+		expect(mockData.get(`${uid}:changes`)).toEqual({ cards: pending });
+	});
+
+	test('deleting the draft closes the room', async () => {
+		const { room } = await createScopedRoom({});
+
+		vi.mocked(mockMessenger.sendClient).mockClear();
+
+		await room.onDeleteHandler({ keys: [pageVersion], collection: 'directus_versions' }, {} as any);
+
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith('abc', expect.objectContaining({ action: 'delete' }));
+	});
+});
+
+describe('findItemValues', () => {
+	test('finds the item in nested create and update entries', () => {
+		const delta = {
+			blocks: {
+				create: [{ collection: 'block', item: { id: 'b1', title: 'New' } }],
+				update: [blockEntry({ id: 'b2', title: 'Edited' })],
+			},
+		};
+
+		const find = (item: string | null) => findItemValues(pageSchema, delta, 'pages', { collection: 'block', item });
+
+		expect(find('b2')).toEqual([{ id: 'b2', title: 'Edited' }]);
+		expect(find('b1')).toEqual([{ id: 'b1', title: 'New' }]);
+		expect(find('missing')).toEqual([]);
+		expect(find(null)).toEqual([]);
+	});
+
+	test('skips rows of other collections and the junction rows that share the key', () => {
+		const delta = { blocks: { update: [blockEntry({ id: 1, title: 'Other' }, 'other')] } };
+
+		expect(findItemValues(pageSchema, delta, 'pages', { collection: 'block', item: 1 })).toEqual([]);
 	});
 });

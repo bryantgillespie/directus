@@ -94,8 +94,11 @@ export class EditableStore {
 		EditableStore.items = EditableStore.items.filter((item) => !removed.has(item));
 	}
 
-	static preview({ collection, item, changes }: PreviewData) {
+	/** `skip` is the field being typed in on the site, whose text the preview would reset under the caret */
+	static preview({ collection, item, changes }: PreviewData, skip: EditableElement | null = null) {
 		EditableStore.items.forEach((element) => {
+			if (element === skip) return;
+
 			const { editConfig } = element;
 			if (editConfig.collection !== collection || String(editConfig.item) !== String(item)) return;
 			if (editConfig.fields?.length !== 1) return;

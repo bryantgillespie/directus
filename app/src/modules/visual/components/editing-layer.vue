@@ -180,7 +180,12 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 			// A new page starts without the state sent to the last one. Older sites don't say, so start over.
 			const pageLoad = (data as { pageLoad?: string } | null)?.pageLoad ?? null;
 			const newPage = !pageLoad || pageLoad !== sitePageLoad;
-			if (newPage) sentState.clear();
+
+			if (newPage) {
+				sentState.clear();
+				inlineFields.clear();
+			}
+
 			sitePageLoad = pageLoad;
 
 			sendConfirm();
@@ -212,8 +217,9 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 		if (action === 'removeRow') emit('removeRow', data as RowRef);
 		if (action === 'duplicateRow') emit('duplicateRow', data as RowRef);
-		if (action === 'inlineEdit') emit('inlineEdit', data as InlineEditData);
-		if (action === 'inlineInput') emit('inlineInput', data as InlineInputData);
+		// Only fields this editor marked inline-editable, so a script on the site can't write other fields
+		if (action === 'inlineEdit' && isInlineField(data)) emit('inlineEdit', data as InlineEditData);
+		if (action === 'inlineInput' && isInlineField(data)) emit('inlineInput', data as InlineInputData);
 		if (action === 'paletteTarget') emit('paletteTarget', data as PaletteTargetData);
 	});
 
@@ -236,6 +242,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 	 * re-rendered again. The site keeps them across re-renders; a page load starts it over.
 	 */
 	const sentState = new Map<SendAction, string>();
+	/** Fields marked inline-editable, by collection, item, and field */
+	const inlineFields = new Set<string>();
 	let sitePageLoad: string | null = null;
 	let siteLoading = false;
 
@@ -264,6 +272,11 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		const elements = data as CheckFieldAccessData[];
 		const canEditVersions = readVersionsAllowed.value && (createVersionsAllowed.value || updateVersionsAllowed.value);
 
+		// Elements checked again (re-registered after a re-render) only stay inline-editable if they still pass
+		for (const { collection, item, fields } of elements) {
+			if (fields.length === 1) inlineFields.delete(inlineFieldKey(collection, item, fields[0]));
+		}
+
 		if (version && !userStore.isAdmin && !canEditVersions) {
 			send('activateElements', []);
 			return;
@@ -279,24 +292,36 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		// Pages repeat the same few fields hundreds of times, and each store lookup scans every field
 		const plainText = new Map<string, boolean>();
 
+		const inline = permitted.filter(({ collection, fields }) => {
+			if (fields.length !== 1) return false;
+
+			const cacheKey = `${collection}:${fields[0]}`;
+			if (!plainText.has(cacheKey)) plainText.set(cacheKey, isPlainTextField(collection, fields[0]!));
+			return plainText.get(cacheKey);
+		});
+
+		for (const { collection, item, fields } of inline) inlineFields.add(inlineFieldKey(collection, item, fields[0]!));
+
 		send(
 			'inlineElements',
-			permitted
-				.filter(({ collection, fields }) => {
-					if (fields.length !== 1) return false;
-
-					const cacheKey = `${collection}:${fields[0]}`;
-					if (!plainText.has(cacheKey)) plainText.set(cacheKey, isPlainTextField(collection, fields[0]!));
-					return plainText.get(cacheKey);
-				})
-				.map(({ key }) => key),
+			inline.map(({ key }) => key),
 		);
+	}
+
+	function inlineFieldKey(collection: unknown, item: unknown, field: unknown) {
+		return `${collection}:${item}:${field}`;
+	}
+
+	function isInlineField(data: unknown) {
+		const { collection, item, field } = (data ?? {}) as Partial<InlineEditData>;
+		return inlineFields.has(inlineFieldKey(collection, item, field));
 	}
 
 	/** Single text fields with a plain input can be edited in place on the site */
 	function isPlainTextField(collection: string, fieldKey: string) {
 		const field = fieldsStore.getField(collection, fieldKey);
-		if (!field || field.schema?.is_primary_key || !['string', 'text'].includes(field.type)) return false;
+		if (!field || field.schema?.is_primary_key || field.meta?.readonly) return false;
+		if (!['string', 'text'].includes(field.type)) return false;
 
 		return [null, undefined, 'input', 'input-multiline'].includes(field.meta?.interface);
 	}
@@ -692,7 +717,8 @@ function useItemWithEdits() {
 
 	async function onClickEdit(data: unknown) {
 		const { editConfig } = (data ?? {}) as { editConfig?: EditConfig };
-		if (editConfig?.collection && editConfig.item != null && editInPanel(editConfig.collection, editConfig.item)) return;
+		if (editConfig?.collection && editConfig.item != null && editInPanel(editConfig.collection, editConfig.item))
+			return;
 
 		const success = setEditConfigData(data);
 		if (!success) return;

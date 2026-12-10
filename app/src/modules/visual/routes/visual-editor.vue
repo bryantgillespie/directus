@@ -45,6 +45,7 @@ import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
+import { useNotificationsStore } from '@/stores/notifications';
 import { usePermissionsStore } from '@/stores/permissions';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
@@ -70,6 +71,7 @@ const serverStore = useServerStore();
 const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
 const permissionsStore = usePermissionsStore();
+const notificationsStore = useNotificationsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
 
@@ -110,6 +112,13 @@ const blocks = useBlockLists({
 	onSaved: (list) =>
 		editingLayer.value?.sendSaved({ key: list.key, collection: list.collection, item: list.item, payload: {} }),
 });
+
+// Edits made against the draft that went away are dropped with the fields panel, which starts over
+watch(blocks.draftGone, () => notificationsStore.add({ title: t('visual_editor_draft_gone'), icon: 'warning' }));
+
+watch(blocks.refusedSaves, () =>
+	notificationsStore.add({ title: t('visual_editor_draft_gone_save'), icon: 'warning' }),
+);
 
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
 const hasSidebar = computed(() => serverStore.info.ai_enabled || hasBlocks.value);
@@ -280,16 +289,41 @@ const draftVersionId = ref<PrimaryKey | null>(null);
 
 watch(
 	[rootList, selectedVersion, blocks.saving, remoteSaves],
-	async ([root, version]) => {
-		pageVersionId.value = root && version ? await getPageVersionId(root, version.key) : null;
+	async ([root, version], _, onCleanup) => {
+		// A lookup that resolves after the page or version changed again is dropped
+		let stale = false;
+		onCleanup(() => (stale = true));
 
-		draftVersionId.value =
+		const pageVersion = root && version ? await getPageVersionId(root, version.key) : null;
+		if (stale) return;
+		pageVersionId.value = pageVersion;
+
+		const draftVersion =
 			root && !version
 				? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null)
 				: null;
+
+		if (stale) return;
+		draftVersionId.value = draftVersion;
 	},
 	{ immediate: true },
 );
+
+/**
+ * The draft block edits land in, for their typing to share its room: the open draft, or on a published view
+ * whose edits go to the draft, that draft. Published edits stay in the published rooms.
+ */
+const blockScope = computed(() => {
+	if (pageVersionId.value) return pageVersionId.value;
+	const root = rootList.value;
+	return root && blocks.savesToDraft(root) ? draftVersionId.value : null;
+});
+
+/** A published view whose first edit creates the draft has no room yet that matches where typing would land */
+const blockRoomsOff = computed(() => {
+	const root = rootList.value;
+	return !!root && !pageVersionId.value && !draftVersionId.value && blocks.savesToDraft(root);
+});
 
 /**
  * An open draft that doesn't exist yet is created, so its typing has a room apart from the published page's
@@ -583,23 +617,48 @@ function onSiteDuplicateRow({ key, row }: RowRef) {
 }
 
 /** Text edited in place on the site: saved through its block when it has one, so drafts nest correctly */
-function onSiteInlineEdit({ key, collection, item, field, value }: InlineEditData) {
+function onSiteInlineEdit({ key, collection, item, field, value, previous }: InlineEditData) {
+	const refuse = () => {
+		editingLayer.value?.sendSaved({ key, collection, item, payload: {} });
+		return false;
+	};
+
+	// Saves go wherever the editor points when they run, so an edit made on one page or version isn't saved to
+	// another the editor switched to while the stored value was being read
+	const destination = () => `${rootList.value?.collection}:${rootList.value?.item}:${selectedVersion.value?.key}`;
+	const editedOn = destination();
+
+	// The site shows a rendered value. When it differs from what's stored (truncated, formatted, translated),
+	// saving the edited text would overwrite the real value.
+	const saveIfStored = (read: Promise<Record<string, any>>, save: () => Promise<unknown>) =>
+		read.then(
+			(stored) => {
+				if (destination() !== editedOn) return refuse();
+				// Site libraries from before `previous` leave it out
+				if (previous === undefined || String(stored[field] ?? '').trim() === previous.trim()) return save();
+				notificationsStore.add({ title: t('visual_editor_inline_mismatch'), icon: 'warning' });
+				return refuse();
+			},
+			(error) => {
+				unexpectedError(error);
+				return refuse();
+			},
+		);
+
 	for (const list of blocks.lists.value) {
 		const row = list.rows.find((candidate) => {
 			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
 			return info?.collection === collection && String(info.item) === String(item);
 		});
 
-		if (row) return blocks.updateRow(list, row, { [field]: value });
+		if (row) return saveIfStored(blocks.readRow(list, row), () => blocks.updateRow(list, row, { [field]: value }));
 	}
 
 	// A block not found yet (labels still loading) would otherwise be written live, around the draft
-	if (blocks.isBlockCollection(collection)) {
-		editingLayer.value?.sendSaved({ key, collection, item, payload: {} });
-		return false;
-	}
+	if (blocks.isBlockCollection(collection)) return refuse();
 
-	return blocks.updateItem({ key, collection, item }, { [field]: value });
+	const target = { key, collection, item };
+	return saveIfStored(blocks.readItem(target), () => blocks.updateItem(target, { [field]: value }));
 }
 
 /** A block's fields on a versioned page are edited in the panel, which reads and saves them through the draft */
@@ -862,7 +921,7 @@ function useVersionSelection() {
 					:selected="false"
 					@state="pageState = $event"
 					@saved="presence.onSaved"
-					@deleted="blocks.forgetVersions"
+					@deleted="blocks.forgetVersions(rootList.collection, rootList.item)"
 					@vue:unmounted="pageState = null"
 				/>
 
@@ -878,17 +937,19 @@ function useVersionSelection() {
 					@vue:unmounted="otherPageState = null"
 				/>
 
-				<BlockCollab
-					v-for="room in presence.rooms.value"
-					:key="room.key"
-					:collection="room.collection"
-					:item="room.item"
-					:scope="pageVersionId"
-					:selected="room.selected"
-					@state="presence.onState(room.key, $event)"
-					@saved="presence.onSaved"
-					@vue:unmounted="presence.onRemove(room.key)"
-				/>
+				<template v-if="!blockRoomsOff">
+					<BlockCollab
+						v-for="room in presence.rooms.value"
+						:key="room.key"
+						:collection="room.collection"
+						:item="room.item"
+						:scope="blockScope"
+						:selected="room.selected"
+						@state="presence.onState(room.key, $event)"
+						@saved="presence.onSaved"
+						@vue:unmounted="presence.onRemove(room.key)"
+					/>
+				</template>
 
 				<VMenu v-if="isVersionSelectable" show-arrow :placement="'bottom'">
 					<template #activator="{ toggle }">
@@ -1003,6 +1064,7 @@ function useVersionSelection() {
 				<div class="sidebar-outlet sidebar-border">
 					<BlockFields
 						v-if="fieldsTarget"
+						:key="blocks.draftGone.value"
 						:collection="fieldsTarget.collection"
 						:primary-key="fieldsTarget.primaryKey"
 						:title="fieldsTarget.title"
@@ -1010,7 +1072,8 @@ function useVersionSelection() {
 						:hidden-fields="fieldsTarget.hiddenFields"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
-						:scope="pageVersionId"
+						:scope="blockScope"
+						:collab="!blockRoomsOff"
 						:read="fieldsTarget.read"
 						:save="fieldsTarget.save"
 						@preview="onFieldsPreview"

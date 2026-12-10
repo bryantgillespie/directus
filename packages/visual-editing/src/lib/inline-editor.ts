@@ -1,10 +1,11 @@
 import { BlockOverlay } from './block-overlay.ts';
 import { DirectusFrame } from './directus-frame.ts';
 import type { EditableElement } from './editable-element.ts';
+import { EditableList } from './editable-list.ts';
 import { EditableStore, FIELD_READY_ATTRIBUTE } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
-import type { InlineEditData, InlineInputData } from './types/index.ts';
+import type { InlineEditData, InlineInputData, SelectRowData } from './types/index.ts';
 
 /**
  * Field editing inside the selected block (the first click selects the block). Plain text, as marked by
@@ -60,6 +61,17 @@ export class InlineEditor {
 	/** Saves the edit in progress, e.g. when the editor selects another block */
 	static get active() {
 		return !!InlineEditor.editing;
+	}
+
+	static get editingItem() {
+		return InlineEditor.editing?.item ?? null;
+	}
+
+	/** Whether the edit in progress is in the given block, which the editor may select again without moving on */
+	static isEditingIn(ref: SelectRowData) {
+		const element = InlineEditor.editing?.item.element;
+		const hit = element ? ListStore.rowElementFromTarget(element) : null;
+		return !!ref && !!hit && hit.list.key === ref.key && EditableList.rowId(hit.row) === ref.row;
 	}
 
 	static commit() {
@@ -181,7 +193,7 @@ export class InlineEditor {
 		element.addEventListener('blur', InlineEditor.onBlur);
 		element.addEventListener('input', InlineEditor.onTyping);
 		element.focus();
-		InlineEditor.sendInput(item, text.nodeValue ?? '');
+		InlineEditor.sendInput(item, toValue(text.nodeValue ?? '', text.nodeValue ?? ''));
 
 		const range = InlineEditor.caretRangeAt(event.clientX, event.clientY);
 
@@ -230,7 +242,8 @@ export class InlineEditor {
 		InlineEditor.inputTimer = setTimeout(() => {
 			InlineEditor.inputTimer = null;
 			const editing = InlineEditor.editing;
-			if (editing) InlineEditor.sendInput(editing.item, editing.item.element.textContent ?? '');
+			if (editing)
+				InlineEditor.sendInput(editing.item, toValue(editing.item.element.textContent ?? '', editing.original));
 		}, InlineEditor.INPUT_THROTTLE_MS);
 	};
 
@@ -238,7 +251,7 @@ export class InlineEditor {
 		const { collection, item: primaryKey, fields } = item.editConfig;
 		if (primaryKey === null || !fields?.[0]) return;
 
-		InlineEditor.onInput?.({ collection, item: primaryKey, field: fields[0], value: value?.trim() ?? null });
+		InlineEditor.onInput?.({ collection, item: primaryKey, field: fields[0], value });
 	}
 
 	/** Switching windows blurs too, and shouldn't save half-typed text; the edit stays open instead */
@@ -259,12 +272,12 @@ export class InlineEditor {
 
 		const { item, text, original } = editing;
 		const { element } = item;
-		// Templates often render the text with surrounding whitespace, which isn't part of the value
-		const value = (element.textContent ?? '').trim();
+		const value = toValue(element.textContent ?? '', original);
+		const previous = toValue(original, original);
 		const { collection, item: primaryKey, fields } = item.editConfig;
 
 		// Clearing the text cancels, since an empty element collapses and can't be clicked again
-		const save = commit && value !== '' && value !== original.trim() && primaryKey !== null;
+		const save = commit && value.trim() !== '' && value !== previous && primaryKey !== null;
 
 		element.removeEventListener('keydown', InlineEditor.onKeyDown);
 		element.removeEventListener('blur', InlineEditor.onBlur);
@@ -274,11 +287,14 @@ export class InlineEditor {
 		element.removeAttribute('contenteditable');
 		element.classList.remove(InlineEditor.EDITING_CLASS_NAME);
 		element.replaceChildren(text);
-		text.nodeValue = save ? value : original;
+		text.nodeValue = save ? withTemplateWhitespace(value, original) : original;
 		window.getSelection()?.removeAllRanges();
 
 		// The commit goes first, so the editor knows to keep the live value up until it's saved
-		if (save) InlineEditor.onCommit?.({ key: item.key, collection, item: primaryKey, field: fields![0]!, value });
+		if (save) {
+			InlineEditor.onCommit?.({ key: item.key, collection, item: primaryKey, field: fields![0]!, value, previous });
+		}
+
 		InlineEditor.sendInput(item, null);
 	}
 
@@ -340,4 +356,31 @@ export class InlineEditor {
 
 		document.head.appendChild(style);
 	}
+}
+
+const NBSP = String.fromCharCode(0xa0);
+
+/**
+ * The field value from the edited text. Templates often render the text with whitespace around it, which
+ * isn't part of the value, so only that is dropped; spaces the user typed stay. Browsers insert typed
+ * spaces as non-breaking ones where a normal space would collapse.
+ */
+export function toValue(text: string, original: string) {
+	let value = original.includes(NBSP) ? text : text.replaceAll(NBSP, ' ');
+	const [leading, trailing] = templateWhitespace(original);
+
+	if (leading && value.startsWith(leading)) value = value.slice(leading.length);
+	if (trailing && value.endsWith(trailing)) value = value.slice(0, -trailing.length);
+
+	return value;
+}
+
+function withTemplateWhitespace(value: string, original: string) {
+	const [leading, trailing] = templateWhitespace(original);
+	return leading + value + trailing;
+}
+
+function templateWhitespace(original: string) {
+	if (original.trim() === '') return ['', ''] as const;
+	return [original.match(/^\s*/)![0], original.match(/\s*$/)![0]] as const;
 }

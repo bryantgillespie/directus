@@ -35,8 +35,8 @@ const { users, focused, connectionId, collabContext } = useCollab(
 	initialValues,
 	edits,
 	async () => {
-		// Every block room in a draft hears each save to it; most have nothing to clear
-		if (Object.keys(edits.value).length) edits.value = {};
+		// A draft's block rooms are told which fields its saves cleared, so others' unsaved typing stays
+		if (!props.scope && Object.keys(edits.value).length) edits.value = {};
 		emit('saved');
 	},
 	undefined,

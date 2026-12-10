@@ -24,6 +24,7 @@ const {
 	savedItem = null,
 	saving,
 	scope = null,
+	collab = true,
 	hiddenFields = [],
 	read,
 	save,
@@ -38,6 +39,8 @@ const {
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
 	/** The page's draft, so typing here shares a room with others on that draft, not the published block */
 	scope?: PrimaryKey | null;
+	/** Off while no room matches where saves land, e.g. a draft the first edit has yet to create */
+	collab?: boolean;
 	read: () => Promise<Record<string, any>>;
 	save: (edits: Record<string, any>) => Promise<boolean>;
 }>();
@@ -82,7 +85,7 @@ const {
 	item,
 	edits,
 	onRemoteSave,
-	undefined,
+	computed(() => collab),
 	{
 		focusItem: ref(true),
 		quiet: true,
@@ -90,6 +93,9 @@ const {
 		scope: computed(() => (scope ? String(scope) : null)),
 	},
 );
+
+/** Each load's number, so one that resolves after a later one (e.g. the block switched) is dropped. Declared before the immediate watcher below calls load(). */
+let loadSeq = 0;
 
 // Your edits left behind when moving to another block are saved to the block they were made on.
 // Others' typing stays theirs to save.
@@ -140,26 +146,33 @@ function onRemoteSave() {
 }
 
 async function load(keepEdits = false) {
+	const seq = ++loadSeq;
 	loading.value = true;
 	unavailable.value = false;
 	if (!keepEdits) edits.value = {};
 
 	try {
-		item.value = await read();
+		const loaded = await read();
+		if (seq !== loadSeq) return;
+		item.value = loaded;
 
 		// Edits that are now the saved value, e.g. someone else's typing they saved, aren't edits anymore
 		if (keepEdits) {
 			edits.value = Object.fromEntries(
 				Object.entries(edits.value).filter(([key, value]) => !isEqual(value, item.value?.[key])),
 			);
+
+			for (const key of localFields) if (!(key in edits.value)) localFields.delete(key);
 		}
 	} catch (error: any) {
+		if (seq !== loadSeq) return;
+
 		// A missing or forbidden item is a state of the panel, not an error to interrupt with
 		const status = error?.response?.status;
 		if (status === 403 || status === 404) unavailable.value = true;
 		else unexpectedError(error);
 	} finally {
-		loading.value = false;
+		if (seq === loadSeq) loading.value = false;
 	}
 }
 
@@ -198,6 +211,9 @@ async function onSave() {
 	if (!(await save(sent))) return;
 
 	edits.value = Object.fromEntries(Object.entries(edits.value).filter(([key, value]) => !isEqual(value, sent[key])));
+
+	// Saved fields are no longer this user's edits, so others' typing in them later stays theirs
+	for (const key of Object.keys(sent)) if (!(key in edits.value)) localFields.delete(key);
 }
 </script>
 
@@ -219,13 +235,13 @@ async function onSave() {
 				v-else
 				:key="`${collection}:${primaryKey}`"
 				:model-value="edits"
-				@update:model-value="onEdit"
 				:collection
 				:fields
 				:primary-key
 				:initial-values="item"
 				:loading
 				:collab-context="collabContext"
+				@update:model-value="onEdit"
 			/>
 		</div>
 

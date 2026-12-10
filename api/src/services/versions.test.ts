@@ -1,5 +1,6 @@
 import { SchemaBuilder } from '@directus/schema-builder';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import emitter from '../emitter.js';
 import { createMockKnex, resetKnexMocks } from '../test-utils/knex.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
@@ -286,6 +287,161 @@ describe('Integration Tests', () => {
 				const second = await service.save(1, { body: structuredClone(body) });
 
 				expect(second['body']).toEqual(first['body']);
+			});
+		});
+
+		describe('save with mergeChanges', () => {
+			// The mock client compiles no lock clauses of its own
+			const compiler = Object.getPrototypeOf(db.client.queryCompiler(db.queryBuilder()));
+			compiler.forUpdate ??= () => 'for update';
+
+			const stored = {
+				blocks: { create: [], update: [{ id: 1, label: 'Mine' }], delete: [] },
+			};
+
+			test('keeps stored changes to other rows of the same field', async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				const result = await service.save(
+					1,
+					{ blocks: { create: [], update: [{ id: 2, label: 'Theirs' }], delete: [] } },
+					{ mergeChanges: true },
+				);
+
+				expect(result['blocks'].update.map((entry: any) => entry.label)).toEqual(['Mine', 'Theirs']);
+			});
+
+			test('locks the version row before reading it', async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				await service.save(1, { title: 'Updated' }, { mergeChanges: true });
+
+				const lock = tracker.history.select.find(({ sql }) => sql.includes('for update'));
+				expect(lock).toBeDefined();
+				// Oracle rejects FOR UPDATE on the row-limit subquery Knex builds for first()
+				expect(lock!.sql).not.toContain('limit');
+			});
+
+			test('sends events only after the save commits', async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				const event = { event: 'versions.update', meta: {}, context: {} } as any;
+				const emitAction = vi.spyOn(emitter, 'emitAction').mockImplementationOnce(() => undefined);
+
+				vi.spyOn(ItemsService.prototype, 'updateOne').mockImplementationOnce(async (key, _data, opts) => {
+					expect(emitAction).not.toHaveBeenCalled();
+					opts?.bypassEmitAction?.(event);
+					return key;
+				});
+
+				await service.save(1, { title: 'Updated' }, { mergeChanges: true });
+
+				expect(emitAction).toHaveBeenCalledWith(event.event, event.meta, event.context);
+			});
+
+			test("sends no events when the save doesn't commit", async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				const emitAction = vi.spyOn(emitter, 'emitAction').mockImplementationOnce(() => undefined);
+
+				vi.spyOn(ItemsService.prototype, 'updateOne').mockImplementationOnce(async (_key, _data, opts) => {
+					opts?.bypassEmitAction?.({ event: 'versions.update', meta: {}, context: {} } as any);
+					throw new Error('Write failed');
+				});
+
+				await expect(service.save(1, { title: 'Updated' }, { mergeChanges: true })).rejects.toThrow('Write failed');
+
+				expect(emitAction).not.toHaveBeenCalled();
+			});
+
+			test('sends only the events of the attempt that commits when the transaction is retried', async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				const emitAction = vi.spyOn(emitter, 'emitAction').mockImplementation(() => undefined);
+				const failed = { event: 'versions.update', meta: { attempt: 1 }, context: {} } as any;
+				const committed = { event: 'versions.update', meta: { attempt: 2 }, context: {} } as any;
+
+				vi.spyOn(ItemsService.prototype, 'updateOne')
+					.mockImplementationOnce(async (_key, _data, opts) => {
+						opts?.bypassEmitAction?.(failed);
+						// A Postgres deadlock, which the transaction helper retries
+						throw Object.assign(new Error('Deadlock'), { code: '40P01' });
+					})
+					.mockImplementationOnce(async (key, _data, opts) => {
+						opts?.bypassEmitAction?.(committed);
+						return key;
+					});
+
+				await service.save(1, { title: 'Updated' }, { mergeChanges: true });
+
+				expect(emitAction).toHaveBeenCalledTimes(1);
+				expect(emitAction).toHaveBeenCalledWith(committed.event, committed.meta, committed.context);
+			});
+
+			// MySQL fixes a transaction's snapshot at its first read, so any read in it before the lock would miss
+			// a save committed while this one waited
+			test('reads nothing inside the transaction before taking the lock', async () => {
+				tracker.on.select('directus_versions').response([{ id: 1 }]);
+
+				const reads: { inTransaction: boolean; locked: boolean }[] = [];
+
+				vi.spyOn(ItemsService.prototype, 'readOne').mockImplementation(async function (this: ItemsService) {
+					reads.push({
+						inTransaction: !!this.knex.isTransaction,
+						locked: tracker.history.select.some(({ sql }) => sql.includes('for update')),
+					});
+
+					return { collection: 'articles_with_json', item: 1, delta: structuredClone(stored) };
+				});
+
+				await service.save(1, { title: 'Updated' }, { mergeChanges: true });
+
+				expect(reads.filter((read) => read.inTransaction).every((read) => read.locked)).toBe(true);
+				expect(reads.some((read) => read.inTransaction)).toBe(true);
+			});
+
+			test('replaces the stored field without it, as before', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: structuredClone(stored),
+				});
+
+				const result = await service.save(1, {
+					blocks: { create: [], update: [{ id: 2, label: 'Theirs' }], delete: [] },
+				});
+
+				expect(result['blocks'].update.map((entry: any) => entry.label)).toEqual(['Theirs']);
 			});
 		});
 

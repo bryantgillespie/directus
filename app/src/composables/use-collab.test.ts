@@ -704,6 +704,33 @@ describe('useCollab', () => {
 		);
 	});
 
+	test('keeps relational edits on save in a draft-scoped room, which discards what the save stored', async () => {
+		useCollab(collection, item, version, initialValues, edits, getItem, undefined, { scope: ref('page-draft') });
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'test-room',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: {},
+			users: [],
+			focuses: {},
+		});
+
+		const cards = { create: [{ name: 'Mine' }], update: [], delete: [] };
+		initialValues.value = { cards: [] };
+		edits.value = { cards };
+
+		await emitWebSocketMessage({ type: 'collab', action: ACTION.SERVER.SAVE, room: 'test-room' });
+
+		expect(edits.value.cards).toEqual(cards);
+	});
+
 	test('does not join when item is new (+)', async () => {
 		item.value = '+';
 		useCollab(collection, item, version, initialValues, edits, getItem);
@@ -937,6 +964,94 @@ describe('useCollab', () => {
 		vi.advanceTimersByTime(110);
 
 		expect(mockSDK.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: ACTION.CLIENT.FOCUS }));
+	});
+
+	test('sends typing still waiting on the throttle to the room it was typed in', async () => {
+		const { collabContext } = useCollab(collection, item, version, initialValues, edits, getItem);
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'room-a',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: {},
+			users: [],
+			focuses: {},
+		});
+
+		const field = collabContext.registerField('title');
+		field.onFieldUpdate('v1');
+		field.onFieldUpdate('v2');
+
+		item.value = '456';
+		await nextTick();
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'room-b',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '456',
+			changes: {},
+			users: [],
+			focuses: {},
+		});
+
+		vi.advanceTimersByTime(200);
+
+		const updates = mockSDK.sendMessage.mock.calls
+			.map(([message]) => message)
+			.filter((message) => message.action === ACTION.CLIENT.UPDATE);
+
+		expect(updates.map((message) => [message.room, message.changes])).toEqual([
+			['room-a', 'v1'],
+			['room-a', 'v2'],
+		]);
+	});
+
+	test('leaves a room rejoined after a delete', async () => {
+		useCollab(collection, item, version, initialValues, edits, getItem, undefined, { onDelete: vi.fn() });
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		const init = {
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'room-deleted',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: {},
+			users: [],
+			focuses: {},
+		};
+
+		await emitWebSocketMessage(init);
+		await emitWebSocketMessage({ type: 'collab', action: ACTION.SERVER.DELETE, room: 'room-deleted' });
+
+		// Joined again, e.g. after the item came back
+		item.value = '1234';
+		await nextTick();
+		item.value = '123';
+		await nextTick();
+		vi.advanceTimersByTime(10);
+		await emitWebSocketMessage(init);
+
+		mockSDK.sendMessage.mockClear();
+
+		(globalThis as any)._onBeforeUnmount();
+		(globalThis as any)._onBeforeUnmount = null;
+
+		expect(mockSDK.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ action: ACTION.CLIENT.LEAVE, room: 'room-deleted' }),
+		);
 	});
 
 	test('reacts to collection or item changes', async () => {

@@ -241,11 +241,25 @@ export class BlockOverlay {
 		// The site re-rendered with different rows since the order was made, so there's nothing to animate
 		if (ids.length !== newRows.length || newRows.some((id) => !ids.includes(id))) return;
 
-		const rects = rows.map((row) => row.getBoundingClientRect());
-		const offsets = getOffsets(getAxis(list.element, rects), rects, ids, newRows);
-		const previous = rows.map((row) => ({ transform: row.style.transform, transition: row.style.transition }));
+		// Rows the site hides have no box, and would throw off where the others land
+		const measured = rows
+			.map((row) => ({ row, rect: row.getBoundingClientRect() }))
+			.filter(({ rect }) => rect.width > 0 || rect.height > 0);
 
-		rows.forEach((row, i) => {
+		const shown = measured.map(({ row }) => row);
+		const shownIds = shown.map(EditableList.rowId);
+		const rects = measured.map(({ rect }) => rect);
+
+		const offsets = getOffsets(
+			getAxis(list.element, rects),
+			rects,
+			shownIds,
+			newRows.filter((id) => shownIds.includes(id)),
+		);
+
+		const previous = shown.map((row) => ({ transform: row.style.transform, transition: row.style.transition }));
+
+		shown.forEach((row, i) => {
 			row.style.transition = BlockOverlay.TRANSITION;
 			row.style.transform = `translate(${offsets[i]!.x}px, ${offsets[i]!.y}px)`;
 		});
@@ -255,7 +269,7 @@ export class BlockOverlay {
 			clearTimeout(timeout);
 			BlockOverlay.pending.delete(key);
 
-			rows.forEach((row, i) => {
+			shown.forEach((row, i) => {
 				row.style.transition = 'none';
 				row.style.transform = previous[i]!.transform;
 

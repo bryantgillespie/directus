@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BlockOverlay } from './block-overlay.ts';
 import { DirectusFrame } from './directus-frame.ts';
+import type { EditableElement } from './editable-element.ts';
 import { EditableStore } from './editable-store.ts';
+import { InlineEditor } from './inline-editor.ts';
 
 vi.mock('./editable-store.ts', () => ({
 	EditableStore: {
@@ -59,6 +62,24 @@ describe('DirectusFrame', () => {
 				{ action: 'connect', data: { pageLoad: expect.any(String) } },
 				ORIGIN,
 			);
+		});
+	});
+
+	describe('disconnect()', () => {
+		it('stops listening for messages and starts over on the next connect', () => {
+			const add = vi.spyOn(window, 'addEventListener');
+			const remove = vi.spyOn(window, 'removeEventListener');
+
+			const frame = new DirectusFrame();
+			const listener = add.mock.calls.find(([type]) => type === 'message')![1];
+
+			DirectusFrame.disconnect();
+
+			expect(remove).toHaveBeenCalledWith('message', listener);
+			expect(new DirectusFrame()).not.toBe(frame);
+
+			add.mockRestore();
+			remove.mockRestore();
 		});
 	});
 
@@ -396,6 +417,47 @@ describe('DirectusFrame', () => {
 			await vi.advanceTimersByTimeAsync(1100);
 
 			expect(await promise).toBe(false);
+		});
+	});
+
+	describe('while text is edited in place', () => {
+		beforeEach(() => {
+			vi.spyOn(BlockOverlay, 'select').mockImplementation(() => {});
+		});
+
+		it('keeps the edit open when the editor selects the same block again', () => {
+			const commit = vi.spyOn(InlineEditor, 'commit');
+			vi.spyOn(InlineEditor, 'isEditingIn').mockReturnValue(true);
+
+			const frame = new DirectusFrame();
+			frame.connect(ORIGIN);
+			frame.receive(makeEvent(ORIGIN, 'selectRow', { key: 'page', row: '10' }));
+
+			expect(commit).not.toHaveBeenCalled();
+			expect(BlockOverlay.select).toHaveBeenCalledWith({ key: 'page', row: '10' });
+		});
+
+		it('saves the edit when the editor selects another block', () => {
+			const commit = vi.spyOn(InlineEditor, 'commit');
+			vi.spyOn(InlineEditor, 'isEditingIn').mockReturnValue(false);
+
+			const frame = new DirectusFrame();
+			frame.connect(ORIGIN);
+			frame.receive(makeEvent(ORIGIN, 'selectRow', { key: 'page', row: '11' }));
+
+			expect(commit).toHaveBeenCalledOnce();
+		});
+
+		it("doesn't preview over the field being typed in", () => {
+			const editing = {} as EditableElement;
+			vi.spyOn(InlineEditor, 'editingItem', 'get').mockReturnValue(editing);
+
+			const frame = new DirectusFrame();
+			frame.connect(ORIGIN);
+			const data = { collection: 'a', item: '1', changes: { title: 'x' } };
+			frame.receive(makeEvent(ORIGIN, 'preview', data));
+
+			expect(EditableStore.preview).toHaveBeenCalledWith(data, editing);
 		});
 	});
 });

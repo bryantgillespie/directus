@@ -9,7 +9,7 @@ vi.mock('@reach/observe-rect', () => ({
 }));
 
 vi.mock('./lib/directus-frame.ts', () => ({
-	DirectusFrame: vi.fn(),
+	DirectusFrame: Object.assign(vi.fn(), { disconnect: vi.fn() }),
 }));
 
 vi.mock('./lib/page-manager.ts', () => ({

@@ -28,7 +28,7 @@ import type {
  * *Singleton* class to handle communication with Directus in parent frame.
  */
 export class DirectusFrame {
-	private static SINGLETON?: DirectusFrame;
+	private static SINGLETON: DirectusFrame | undefined;
 	private static readonly ERROR_PARENT_NOT_FOUND = 'Error sending message to Directus in parent frame:';
 
 	private origin: string | null = null;
@@ -40,12 +40,23 @@ export class DirectusFrame {
 	/** Saves waiting on a drag or inline edit, the latest per list */
 	private heldSaves = new Map<string, unknown>();
 	private heldTimer: ReturnType<typeof setInterval> | null = null;
+	private readonly onMessage = (event: MessageEvent) => this.receive(event);
 
 	constructor() {
 		if (DirectusFrame.SINGLETON) return DirectusFrame.SINGLETON;
 		DirectusFrame.SINGLETON = this;
 
-		window?.addEventListener('message', this.receive.bind(this));
+		window?.addEventListener('message', this.onMessage);
+	}
+
+	/** Stops listening to the editor. The next `apply()` connects again from scratch. */
+	static disconnect() {
+		const frame = DirectusFrame.SINGLETON;
+		if (!frame) return;
+
+		window?.removeEventListener('message', frame.onMessage);
+		if (frame.heldTimer) clearInterval(frame.heldTimer);
+		DirectusFrame.SINGLETON = undefined;
 	}
 
 	isAiEnabled() {
@@ -104,7 +115,8 @@ export class DirectusFrame {
 		if (action === 'highlightElement') this.receiveHighlightElement(data);
 
 		if (action === 'selectRow') {
-			InlineEditor.commit();
+			// The editor echoes the selection back, e.g. after a collaborator's save re-renders the page
+			if (!InlineEditor.isEditingIn(data as SelectRowData)) InlineEditor.commit();
 			BlockOverlay.select(data as SelectRowData);
 		}
 
@@ -116,7 +128,7 @@ export class DirectusFrame {
 
 		if (action === 'draftRows' && this.blocksEnabled) DraftRows.set(data as DraftRowsData);
 		if (action === 'hoverRow') BlockOverlay.hover(data as SelectRowData);
-		if (action === 'preview') EditableStore.preview(data as PreviewData);
+		if (action === 'preview') EditableStore.preview(data as PreviewData, InlineEditor.editingItem);
 		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
 		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
 		if (action === 'paletteDrag') BlockOverlay.paletteDrag(data as PaletteDragData);

@@ -10,6 +10,7 @@ import { Tooltip } from '@/__utils__/tooltip';
 import type { GlobalMountOptions } from '@/__utils__/types';
 import { i18n } from '@/lang';
 import { useCollectionsStore } from '@/stores/collections';
+import { useFieldsStore } from '@/stores/fields';
 import { useNotificationsStore } from '@/stores/notifications';
 import { usePermissionsStore } from '@/stores/permissions';
 import { useUserStore } from '@/stores/user';
@@ -426,5 +427,94 @@ describe('switchVersion on edit click', () => {
 
 		expect(wrapper.find('[data-testid="overlay-item"]').attributes('data-active')).toBe('true');
 		expect(useNotificationsStore().add).toHaveBeenCalledOnce();
+	});
+});
+
+describe('inline edits', () => {
+	function sendInline(action: 'inlineEdit' | 'inlineInput', field = 'title') {
+		window.dispatchEvent(
+			new MessageEvent('message', {
+				origin: FRAME_SRC,
+				source: window,
+				data: { action, data: { key: 'el-0', collection: 'articles', item: '1', field, value: 'New' } },
+			}),
+		);
+	}
+
+	function setupField(meta: Record<string, unknown> = {}) {
+		vi.mocked(useFieldsStore().getField).mockReturnValue({
+			field: 'title',
+			type: 'string',
+			schema: { is_primary_key: false },
+			meta: { interface: 'input', readonly: false, ...meta },
+		} as any);
+	}
+
+	it('passes on edits to fields marked inline-editable', () => {
+		const wrapper = mountEditingLayer();
+		setupCollection();
+		setupPermission(['*']);
+		setupField();
+		sendCheckFieldAccess(createElements());
+
+		sendInline('inlineEdit');
+		sendInline('inlineInput');
+
+		expect(wrapper.emitted('inlineEdit')).toHaveLength(1);
+		expect(wrapper.emitted('inlineInput')).toHaveLength(1);
+	});
+
+	it('ignores edits to fields that were never marked inline-editable', () => {
+		const wrapper = mountEditingLayer();
+		setupCollection();
+		setupPermission(['*']);
+		setupField();
+		sendCheckFieldAccess(createElements());
+
+		sendInline('inlineEdit', 'status');
+
+		expect(wrapper.emitted('inlineEdit')).toBeUndefined();
+	});
+
+	it('does not mark readonly fields inline-editable', () => {
+		const wrapper = mountEditingLayer();
+		setupCollection();
+		setupPermission(['*']);
+		setupField({ readonly: true });
+		sendCheckFieldAccess(createElements());
+
+		expect(postMessageSpy).toHaveBeenCalledWith({ action: 'inlineElements', data: [] }, FRAME_SRC);
+
+		sendInline('inlineEdit');
+		expect(wrapper.emitted('inlineEdit')).toBeUndefined();
+	});
+
+	it('stops accepting a field that fails a later check', () => {
+		const wrapper = mountEditingLayer();
+		setupCollection();
+		setupPermission(['*']);
+		setupField();
+		sendCheckFieldAccess(createElements());
+
+		setupField({ readonly: true });
+		sendCheckFieldAccess(createElements());
+
+		sendInline('inlineEdit');
+		expect(wrapper.emitted('inlineEdit')).toBeUndefined();
+	});
+
+	it('forgets inline fields when a new page connects', () => {
+		const wrapper = mountEditingLayer();
+		setupCollection();
+		setupPermission(['*']);
+		setupField();
+		sendCheckFieldAccess(createElements());
+
+		window.dispatchEvent(
+			new MessageEvent('message', { origin: FRAME_SRC, source: window, data: { action: 'connect', data: null } }),
+		);
+
+		sendInline('inlineEdit');
+		expect(wrapper.emitted('inlineEdit')).toBeUndefined();
 	});
 });

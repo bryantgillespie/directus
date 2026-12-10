@@ -7,6 +7,7 @@ import {
 } from '@directus/errors';
 import {
 	type AbstractServiceOptions,
+	type ActionEventParams,
 	type ContentVersion,
 	type Item,
 	type MutationOptions,
@@ -20,10 +21,13 @@ import { assign, get, isEqual, isNil, isPlainObject, pick } from 'lodash-es';
 import objectHash from 'object-hash';
 import { getCache } from '../cache.js';
 import { getHelpers } from '../database/helpers/index.js';
+import { getDatabaseClient } from '../database/index.js';
 import emitter from '../emitter.js';
 import { validateAccess } from '../permissions/modules/validate-access/validate-access.js';
 import { getCollectionFromSchema } from '../utils/schema/get-collection-from-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
+import { transaction } from '../utils/transaction.js';
+import { mergeDelta } from '../utils/versioning/merge-delta.js';
 import { splitRecursive } from '../utils/versioning/split-recursive.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
@@ -316,7 +320,57 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		return super.updateMany(keys, data, opts);
 	}
 
-	async save(key: PrimaryKey, delta: Partial<Item>, opts?: { patchRevision?: boolean }): Promise<Partial<Item>> {
+	/**
+	 * With `mergeChanges`, relational changes are merged into the stored ones instead of replacing them, so
+	 * editors saving different rows of the same field at once all keep their edits. The read and write then
+	 * run in one transaction with the version row locked.
+	 */
+	async save(
+		key: PrimaryKey,
+		delta: Partial<Item>,
+		opts?: { patchRevision?: boolean; mergeChanges?: boolean; bypassEmitAction?: MutationOptions['bypassEmitAction'] },
+	): Promise<Partial<Item>> {
+		if (opts?.mergeChanges && !this.knex.isTransaction) {
+			// Checks access (and a valid key) outside the transaction. A read inside it before the lock would fix
+			// MySQL's snapshot early, and the merge would then miss a save committed while this one waited.
+			await super.readOne(key, { fields: ['id'] });
+
+			// Events and the cache clear wait for the commit, so listeners never read the version before it changed
+			let events: ActionEventParams[] = [];
+
+			const result = await transaction(this.knex, (trx) => {
+				// A retried attempt starts over, so a rolled back attempt's events are never sent
+				const attempt: ActionEventParams[] = [];
+				events = attempt;
+
+				return new VersionsService({ schema: this.schema, accountability: this.accountability, knex: trx }).save(
+					key,
+					delta,
+					{ ...opts, bypassEmitAction: (event) => attempt.push(event) },
+				);
+			});
+
+			const { cache } = getCache();
+			if (shouldClearCache(cache, undefined, this.collection)) await cache.clear();
+
+			for (const event of events) emitter.emitAction(event.event, event.meta, event.context);
+
+			return result;
+		}
+
+		// Passed only when deferring, so plain saves call the services exactly as before
+		const deferred: [] | [MutationOptions] = opts?.bypassEmitAction
+			? [{ bypassEmitAction: opts.bypassEmitAction, autoPurgeCache: false }]
+			: [];
+
+		if (opts?.mergeChanges) {
+			// Locks before any read, so the version is read after the lock is held. SQLite has no row locks, and its transactions already run one at a time. No limit on the select,
+			// since Oracle rejects FOR UPDATE on the subquery Knex builds for one.
+			if (getDatabaseClient(this.knex) !== 'sqlite') {
+				await this.knex.select('id').from('directus_versions').where('id', key).forUpdate();
+			}
+		}
+
 		const version = await super.readOne(key);
 
 		const payloadService = new PayloadService(this.collection, {
@@ -364,10 +418,14 @@ export class VersionsService extends ItemsService<ContentVersion> {
 						const mergedRevisionData = assign({}, latestRevision['data'], revisionDelta);
 						const mergedRevisionDelta = assign({}, latestRevision['delta'], revisionDelta);
 
-						await revisionsService.updateOne(latestRevision['id'], {
-							data: mergedRevisionData,
-							delta: mergedRevisionDelta,
-						});
+						await revisionsService.updateOne(
+							latestRevision['id'],
+							{
+								data: mergedRevisionData,
+								delta: mergedRevisionDelta,
+							},
+							...deferred,
+						);
 
 						patchedExistingRevision = true;
 					}
@@ -380,25 +438,31 @@ export class VersionsService extends ItemsService<ContentVersion> {
 						schema: this.schema,
 					});
 
-					const activity = await activityService.createOne({
-						action: Action.VERSION_SAVE,
-						user: this.accountability?.user ?? null,
-						collection,
-						ip: this.accountability?.ip ?? null,
-						user_agent: this.accountability?.userAgent ?? null,
-						origin: this.accountability?.origin ?? null,
-						item,
-					});
+					const activity = await activityService.createOne(
+						{
+							action: Action.VERSION_SAVE,
+							user: this.accountability?.user ?? null,
+							collection,
+							ip: this.accountability?.ip ?? null,
+							user_agent: this.accountability?.userAgent ?? null,
+							origin: this.accountability?.origin ?? null,
+							item,
+						},
+						...deferred,
+					);
 
 					if (trackingAccountability === 'all') {
-						await revisionsService.createOne({
-							activity,
-							version: key,
-							collection,
-							item,
-							data: revisionDelta,
-							delta: revisionDelta,
-						});
+						await revisionsService.createOne(
+							{
+								activity,
+								version: key,
+								collection,
+								item,
+								data: revisionDelta,
+								delta: revisionDelta,
+							},
+							...deferred,
+						);
 					}
 				}
 			}
@@ -411,7 +475,9 @@ export class VersionsService extends ItemsService<ContentVersion> {
 
 		this.trackChanges(revisionDelta, collection, existingDelta, date);
 
-		const finalVersionDelta = assign({}, existingDelta, revisionDelta);
+		const finalVersionDelta = opts?.mergeChanges
+			? mergeDelta(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {})
+			: assign({}, existingDelta, revisionDelta);
 
 		const sudoService = new ItemsService(this.collection, {
 			knex: this.knex,
@@ -422,11 +488,11 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			},
 		});
 
-		await sudoService.updateOne(key, { delta: finalVersionDelta });
+		await sudoService.updateOne(key, { delta: finalVersionDelta }, ...deferred);
 
 		const { cache } = getCache();
 
-		if (shouldClearCache(cache, undefined, collection)) {
+		if (shouldClearCache(cache, deferred[0], collection)) {
 			cache.clear();
 		}
 

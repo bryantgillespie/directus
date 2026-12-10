@@ -2,10 +2,11 @@ import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { getEndpoint, getFieldsFromTemplate } from '@directus/utils';
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
-import { isPlainObject, pick } from 'lodash-es';
+import { isPlainObject } from 'lodash-es';
 import { v4 as uuid } from 'uuid';
 import { computed, type Ref, ref, watch } from 'vue';
 import api from '@/api';
+import { assignSorts } from '@/modules/visual/utils/assign-sorts';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { usePermissionsStore } from '@/stores/permissions';
@@ -39,6 +40,20 @@ const DUPLICATE_DEPTH = 2;
 type SaveTarget = Pick<ListData, 'key' | 'collection' | 'item'>;
 
 type RelationalChange = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
+
+/** Where a save goes, fixed when it's queued: the lists from the top-level item down, and the version */
+type WriteContext = { chain: ListData[]; key: string | null };
+
+/** A row in a list's full order: its id, or the fixed sort of a draft-created row without one (integer keys) */
+type Slot = string | { sort: number | null };
+
+/** The open draft was published or discarded elsewhere, so edits made against it aren't saved to a new one */
+class DraftGoneError extends Error {
+	/** The save that found the draft gone; the editor already tells the user through `draftGone` */
+	constructor(readonly found = false) {
+		super();
+	}
+}
 
 /** Per list: its full row order on the draft, and which rows the draft created (with the block behind each) */
 export type DraftRows = Record<
@@ -90,11 +105,22 @@ export function useBlockLists({
 	const draftRows = ref<DraftRows>({});
 	/** Drafts read since the last save or site update, shared by the lists reading them */
 	const drafts = new Map<string, Promise<Record<string, any> | null>>();
+	/** Open drafts that went away elsewhere; they're only created again once the user picks a version again */
+	const goneDrafts = new Set<string>();
+	/** Counts the open drafts that went away, so the editor can tell the user and drop edits made against them */
+	const draftGone = ref(0);
+	/** Counts later saves refused because their draft is gone, so each one tells the user it wasn't saved */
+	const refusedSaves = ref(0);
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
 	// A re-render of the same page keeps the drafts read for it; saves and remote saves clear them
 	watch(lists, (next, previous) => refreshDraft(rootKey(next) !== rootKey(previous)));
+
+	watch(
+		() => version.value?.key,
+		() => goneDrafts.clear(),
+	);
 
 	return {
 		siteLists: lists,
@@ -105,6 +131,8 @@ export function useBlockLists({
 		pendingSelect,
 		savedItem,
 		draftRows,
+		draftGone,
+		refusedSaves,
 		getRows,
 		getSchema,
 		getListLabel,
@@ -216,9 +244,37 @@ export function useBlockLists({
 		fetchRowInfo();
 	}
 
-	/** A draft was deleted or published elsewhere, so the ids known for it may be gone */
-	function forgetVersions() {
-		versionIds.clear();
+	/** An item's draft was deleted or published elsewhere, so the ids known for its versions may be gone */
+	function forgetVersions(collection: string, item: PrimaryKey) {
+		const prefix = `${collection}:${item}:`;
+
+		for (const [key, id] of versionIds) {
+			if (!key.startsWith(prefix)) continue;
+			if (id != null) markGone(key);
+			versionIds.delete(key);
+		}
+	}
+
+	/** A draft read or save was refused. Only a version that's really missing counts as gone, not a permission error. */
+	async function checkGone(cacheKey: string, versionId: PrimaryKey) {
+		const {
+			data: { data },
+		} = await api.get('/versions', { params: { filter: { id: { _eq: versionId } }, limit: 1, fields: ['id'] } });
+
+		if (data.length > 0) return false;
+
+		versionIds.delete(cacheKey);
+		markGone(cacheKey);
+		return true;
+	}
+
+	/** An open draft that went away isn't silently created again: the next save fails instead */
+	function markGone(cacheKey: string) {
+		const key = version.value?.key;
+		if (!key || !cacheKey.endsWith(`:${key}`) || goneDrafts.has(cacheKey)) return;
+
+		goneDrafts.add(cacheKey);
+		draftGone.value++;
 	}
 
 	function rootKey(siteLists: ListData[] | undefined) {
@@ -264,7 +320,8 @@ export function useBlockLists({
 						if (item != null) created[String(id)] = { collection, item: String(item) };
 					}
 
-					next[list.key] = { order: rows.map((row) => String(row[schema.rowPrimaryKey])), created };
+					const order = rows.filter((row) => row[schema.rowPrimaryKey] != null);
+					next[list.key] = { order: order.map((row) => String(row[schema.rowPrimaryKey])), created };
 				} catch {
 					// Without the order the site can't place them; they stay locked until publish
 				}
@@ -386,16 +443,24 @@ export function useBlockLists({
 		if (!parentSchema.allowedCollections.includes(list.collection)) return null;
 
 		const info = rowInfo.value[rowKey(parentList, list.parent.row)];
-		return !info || (info.collection === list.collection && String(info.item) === String(list.item)) ? parentList : null;
+		return !info || (info.collection === list.collection && String(info.item) === String(list.item))
+			? parentList
+			: null;
 	}
 
 	/**
 	 * Reads a list's rows in order (every one, including rows the site hides) through its top-level item.
 	 * On a draft, the draft's stored change is applied to the published rows here rather than by a draft
-	 * read, because draft reads hide the ids of rows the draft created.
+	 * read, because draft reads hide the ids of rows the draft created. Rows the draft created without an
+	 * id (integer keys) are included too; they can't be addressed, but they hold a place in the order.
+	 * Saves pass the chain and version they were queued with; by default it's what's on screen.
 	 */
-	async function readRows(list: ListData, fields: string[]): Promise<Record<string, any>[]> {
-		const chain = chainOf(list);
+	async function readRows(
+		list: ListData,
+		fields: string[],
+		chain = chainOf(list),
+		versionKey = version.value?.key ?? null,
+	): Promise<Record<string, any>[]> {
 		const root = chain[0]!;
 		const schema = getSchema(list)!;
 		const requested: string[] = [];
@@ -419,7 +484,7 @@ export function useBlockLists({
 					],
 				},
 			}),
-			getDraft(root),
+			getDraft(root, versionKey),
 		]);
 
 		let node: Record<string, any> | null = response.data.data;
@@ -431,48 +496,44 @@ export function useBlockLists({
 			node = parentSchema.type === 'm2a' ? row?.[parentSchema.junctionField!] : row;
 		}
 
-		const published: Record<string, any>[] = Array.isArray(node?.[list.field]) ? node[list.field].filter(isPlainObject) : [];
+		const published: Record<string, any>[] = Array.isArray(node?.[list.field])
+			? node[list.field].filter(isPlainObject)
+			: [];
+
 		const change = getDraftChange(draft, chain);
 		if (!change) return published;
 
-		const primaryKey = schema.rowPrimaryKey;
-		const deleted = new Set(change.delete.map(String));
-
-		const rows = [
-			...published
-				.filter((row) => !deleted.has(String(row[primaryKey])))
-				.map((row) => {
-					const update = change.update.find((entry) => String(entry[primaryKey]) === String(row[primaryKey]));
-					return update ? mergeItem(schema.rowCollection, row, update) : row;
-				}),
-			// Rows a draft created without an id (integer keys) can't be addressed, so they're left out
-			...change.create.filter((entry) => entry[primaryKey] != null),
-		];
-
-		return rows
+		return applyChange(schema.rowCollection, published, change)
 			.map((row, index) => ({ row, index, sort: row[schema.sortField] ?? Infinity }))
 			.sort((a, b) => a.sort - b.sort || a.index - b.index)
 			.map(({ row }) => row);
 	}
 
-	/** The stored draft of a top-level item, or null when there's no draft open */
-	function getDraft(root: SaveTarget): Promise<Record<string, any> | null> {
-		const key = version.value?.key;
+	/** The stored draft of a top-level item, or null when there's no draft open (or given) */
+	function getDraft(root: SaveTarget, key = version.value?.key ?? null): Promise<Record<string, any> | null> {
 		if (!key || !isVersioned(root.collection)) return Promise.resolve(null);
 
 		const cacheKey = versionKey(root.collection, root.item, key);
 
 		if (!drafts.has(cacheKey)) {
-			const read = getVersionId(root.collection, root.item, key, false).then(async (versionId) =>
+			let readId: PrimaryKey | null = null;
+
+			const read = getVersionId(root.collection, root.item, key, false).then(async (versionId) => {
+				readId = versionId ?? null;
 				// Asking for just `delta` fails once the version has content, so the whole version is read
-				versionId == null ? null : ((await api.get(`/versions/${versionId}`)).data.data.delta ?? null),
-			);
+				return versionId == null ? null : ((await api.get(`/versions/${versionId}`)).data.data.delta ?? null);
+			});
 
 			drafts.set(cacheKey, read);
 
-			read.catch(() => {
+			read.catch((error) => {
 				drafts.delete(cacheKey);
-				versionIds.delete(cacheKey);
+
+				if (readId != null && [403, 404].includes(error?.response?.status)) {
+					checkGone(cacheKey, readId).catch(() => versionIds.delete(cacheKey));
+				} else {
+					versionIds.delete(cacheKey);
+				}
 			});
 		}
 
@@ -544,14 +605,18 @@ export function useBlockLists({
 		const previous = list.rows;
 		list.rows = rows;
 
-		const ok = await save(list, async () => ({
-			create: [],
-			update: (await withHiddenRows(list, rows)).map((id, index) => ({
-				[schema.rowPrimaryKey]: id,
-				[schema.sortField]: index + 1,
-			})),
-			delete: [],
-		}));
+		const ok = await save(list, async (context) => {
+			const slots = await withHiddenRows(list, rows, context);
+			const sorts = getSorts(slots);
+
+			return {
+				create: [],
+				update: slots.flatMap((slot, index) =>
+					typeof slot === 'string' ? [{ [schema.rowPrimaryKey]: slot, [schema.sortField]: sorts[index] }] : [],
+				),
+				delete: [],
+			};
+		});
 
 		if (!ok && list.rows === rows) list.rows = previous;
 		return ok;
@@ -559,25 +624,26 @@ export function useBlockLists({
 
 	/**
 	 * Puts the site's visible order into the full list, so rows it hides (like a hidden block) keep their
-	 * place and their sort values stay unique.
+	 * place and their sort values stay unique. Reads what the save writes to, e.g. the draft an edit on the
+	 * published view lands in.
 	 */
-	async function withHiddenRows(list: ListData, visible: string[]) {
+	async function withHiddenRows(list: ListData, visible: string[], { chain, key }: WriteContext): Promise<Slot[]> {
 		const schema = getSchema(list)!;
 
 		// Includes rows the draft created; their new sort folds into their create entry
-		const all = (await readRows(list, [])).map((row) => String(row[schema.rowPrimaryKey]));
+		const all: Slot[] = (await readRows(list, [], chain, key)).map((row) =>
+			row[schema.rowPrimaryKey] != null ? String(row[schema.rowPrimaryKey]) : { sort: row[schema.sortField] ?? null },
+		);
 
 		const shown = new Set(visible);
 		if (visible.some((id) => !all.includes(id))) return visible;
 
-		const order = [...all];
 		let next = 0;
+		return all.map((slot) => (typeof slot === 'string' && shown.has(slot) ? visible[next++]! : slot));
+	}
 
-		for (let i = 0; i < order.length; i++) {
-			if (shown.has(order[i]!)) order[i] = visible[next++]!;
-		}
-
-		return order;
+	function getSorts(slots: Slot[]) {
+		return assignSorts(slots.map((slot) => (typeof slot === 'string' ? null : slot.sort)));
 	}
 
 	async function remove(list: ListData, row: string) {
@@ -598,15 +664,19 @@ export function useBlockLists({
 
 		pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
 
-		const ok = await save(list, async () => {
-			const order = await withHiddenRows(list, visible);
+		const ok = await save(list, async (context) => {
+			const order = await withHiddenRows(list, visible, context);
 			// Before the visible row it was dropped in front of, or after the last visible row
 			const anchor = visible[index] ?? null;
 			const position = anchor ? order.indexOf(anchor) : order.indexOf(visible[visible.length - 1]!) + 1;
+			const slots: Slot[] = [...order.slice(0, position), { sort: null }, ...order.slice(position)];
+			const sorts = getSorts(slots);
 
 			return {
-				create: [{ ...created, [schema.sortField]: position + 1 }],
-				update: order.map((id, i) => ({ [schema.rowPrimaryKey]: id, [schema.sortField]: i < position ? i + 1 : i + 2 })),
+				create: [{ ...created, [schema.sortField]: sorts[position] }],
+				update: slots.flatMap((slot, i) =>
+					typeof slot === 'string' ? [{ [schema.rowPrimaryKey]: slot, [schema.sortField]: sorts[i] }] : [],
+				),
 				delete: [],
 			};
 		});
@@ -629,7 +699,10 @@ export function useBlockLists({
 
 			const fields =
 				schema.type === 'm2a'
-					? [schema.collectionField!, ...['*', ...children].map((field) => `${schema.junctionField}:${info.collection}.${field}`)]
+					? [
+							schema.collectionField!,
+							...['*', ...children].map((field) => `${schema.junctionField}:${info.collection}.${field}`),
+						]
 					: ['*', ...children];
 
 			const match = (await readRows(list, fields)).find((r) => String(r[schema.rowPrimaryKey]) === row);
@@ -713,7 +786,9 @@ export function useBlockLists({
 
 				if (depth > 1 && children.length) {
 					copy[field.field] = {
-						create: children.filter(isPlainObject).map((child) => toCreate(o2m.collection, child, depth - 1, [o2m.field])),
+						create: children
+							.filter(isPlainObject)
+							.map((child) => toCreate(o2m.collection, child, depth - 1, [o2m.field])),
 						update: [],
 						delete: [],
 					};
@@ -776,10 +851,12 @@ export function useBlockLists({
 
 	/** Saves edits straight to an item, e.g. the page that owns the top-level list */
 	function updateItem(target: SaveTarget, edits: Record<string, any>) {
+		const key = getWriteVersion(target.collection);
+		const page = rootKey(lists.value);
+
 		return enqueue(async () => {
-			const key = getWriteVersion(target.collection);
 			await write(target.collection, target.item, edits, key);
-			await afterWrite(key);
+			await afterWrite(key, page);
 			onSaved(target);
 			markSaved(target.collection, target.item);
 		});
@@ -792,7 +869,9 @@ export function useBlockLists({
 		const run = queue.then(task).then(
 			() => true,
 			(error) => {
-				unexpectedError(error);
+				if (error instanceof DraftGoneError) {
+					if (!error.found) refusedSaves.value++;
+				} else unexpectedError(error);
 				return false;
 			},
 		);
@@ -802,19 +881,22 @@ export function useBlockLists({
 	}
 
 	/**
-	 * Writes a relational change to the list's parent item. When a version is active and the parent
-	 * isn't versioned (e.g. cards inside a pricing block), the change is nested up through parent lists
-	 * until it reaches a versioned item, matching how block edits are stored on a versioned page.
-	 * The change is built once it's this save's turn, from data that includes the saves before it.
+	 * Writes a relational change to the list's parent item. When a version is active, the change is nested
+	 * up through parent lists to the top-level item (e.g. cards inside a pricing block), matching how block
+	 * edits are stored on a versioned page, even when a block in between is versioned itself.
+	 * Where it goes is fixed now, so a save still queued when the page changes can't land somewhere else. The
+	 * change is built once it's this save's turn, from data that includes the saves before it.
 	 */
-	function save(list: ListData, buildChange: () => Promise<RelationalChange>) {
+	function save(list: ListData, buildChange: (context: WriteContext) => Promise<RelationalChange>) {
+		const chain = chainOf(list);
+		const key = getWriteVersion(chain[0]!.collection);
+		const page = rootKey(lists.value);
+
 		return enqueue(async () => {
-			const chain = chainOf(list);
-			const key = getWriteVersion(chain[0]!.collection);
-			let payload: Record<string, any> = { [list.field]: await buildChange() };
+			let payload: Record<string, any> = { [list.field]: await buildChange({ chain, key }) };
 			let index = chain.length - 1;
 
-			while (key && !isVersioned(chain[index]!.collection) && index > 0) {
+			while (key && index > 0) {
 				const target = chain[index]!;
 				const parentList = chain[index - 1]!;
 				const parentSchema = getSchema(parentList)!;
@@ -834,8 +916,8 @@ export function useBlockLists({
 			}
 
 			const target = chain[index]!;
-			await write(target.collection, target.item, payload, isVersioned(target.collection) ? key : null);
-			await afterWrite(key);
+			await write(target.collection, target.item, payload, key);
+			await afterWrite(key, page);
 			onSaved(list);
 			if (key) refreshDraft();
 		});
@@ -849,14 +931,14 @@ export function useBlockLists({
 	}
 
 	/** The first edit on a published view lands in the draft, then the page switches to show it */
-	async function afterWrite(key: string | null) {
-		if (key && !version.value) await switchToDraft();
+	async function afterWrite(key: string | null, page: string | null) {
+		if (key && !version.value && page === rootKey(lists.value)) await switchToDraft();
 	}
 
 	/**
-	 * Versions store one change per top-level field, so saving `blocks` again would replace the earlier
-	 * change. The new change is merged into the stored one first: creates and deletes add up, updates to
-	 * the same row combine, and updates or deletes of a row the draft created change its create entry.
+	 * Versions store one change per top-level field. The server merges this save's change into the stored
+	 * one (creates and deletes add up, updates to the same row combine, and updates or deletes of a row the
+	 * draft created change its create entry), so saves by others in the meantime are kept.
 	 */
 	async function write(collection: string, item: PrimaryKey, payload: Record<string, any>, key: string | null) {
 		if (!key) {
@@ -864,23 +946,23 @@ export function useBlockLists({
 			return;
 		}
 
+		const cacheKey = versionKey(collection, item, key);
 		const versionId = (await getVersionId(collection, item, key, true))!;
-		let current: Record<string, any> | null;
+		drafts.clear();
 
 		try {
-			current = (await api.get(`/versions/${versionId}`)).data.data.delta;
-		} catch (error) {
-			// Published or discarded elsewhere. A fresh draft would get a change made against the old one, so
-			// this save fails and the next one starts over
-			versionIds.delete(versionKey(collection, item, key));
+			await api.post(`/versions/${versionId}/save`, payload, { params: { mergeChanges: true } });
+		} catch (error: any) {
+			// Published or discarded elsewhere. A fresh draft would get a change made against the old one
+			if ([403, 404].includes(error?.response?.status) && (await checkGone(cacheKey, versionId))) {
+				throw new DraftGoneError(true);
+			}
+
 			throw error;
 		}
-
-		const merged = mergeItem(collection, current ?? {}, payload);
-		drafts.clear();
-		await api.post(`/versions/${versionId}/save`, pick(merged, Object.keys(payload)));
 	}
 
+	/** A row as the draft shows it: the draft's update applied to the published row, down through its children */
 	function mergeItem(collection: string, base: Record<string, any>, incoming: Record<string, any>) {
 		const result = { ...base };
 
@@ -888,8 +970,8 @@ export function useBlockLists({
 			const current = base[field];
 			const o2m = getO2M(collection, field);
 
-			if (o2m && isChange(current) && isChange(value)) {
-				result[field] = mergeChange(o2m.collection, current, value);
+			if (o2m && Array.isArray(current) && isChange(value)) {
+				result[field] = applyChange(o2m.collection, current, value);
 				continue;
 			}
 
@@ -901,38 +983,28 @@ export function useBlockLists({
 				? (incoming[m2o.meta.one_collection_field] ?? base[m2o.meta.one_collection_field])
 				: m2o?.related_collection;
 
-			result[field] = related && isPlainObject(current) && isPlainObject(value) ? mergeItem(related, current, value) : value;
+			result[field] =
+				related && isPlainObject(current) && isPlainObject(value) ? mergeItem(related, current, value) : value;
 		}
 
 		return result;
 	}
 
-	function mergeChange(collection: string, base: RelationalChange, incoming: RelationalChange): RelationalChange {
+	/** Published rows (or their ids) with a draft's change applied: deletes dropped, updates merged, creates added */
+	function applyChange(collection: string, rows: unknown[], change: RelationalChange): any[] {
 		const primaryKey = getPrimaryKey(collection);
-		const create = [...base.create, ...incoming.create];
-		const update = [...base.update];
+		const deleted = new Set(change.delete.map(String));
+		const idOf = (row: unknown) => String(isPlainObject(row) ? (row as Record<string, any>)[primaryKey] : row);
 
-		const findIn = (entries: Record<string, any>[], id: unknown) =>
-			id == null ? -1 : entries.findIndex((other) => String(other[primaryKey]) === String(id));
-
-		for (const entry of incoming.update) {
-			const createIndex = findIn(create, entry[primaryKey]);
-			const updateIndex = findIn(update, entry[primaryKey]);
-
-			if (createIndex !== -1) create[createIndex] = mergeItem(collection, create[createIndex]!, entry);
-			else if (updateIndex !== -1) update[updateIndex] = mergeItem(collection, update[updateIndex]!, entry);
-			else update.push(entry);
-		}
-
-		const deleted = [...new Set([...base.delete, ...incoming.delete].map(String))];
-		const isDeleted = (entry: Record<string, any>) => deleted.includes(String(entry[primaryKey]));
-
-		return {
-			// Deleting a row the draft created just drops its create; there's nothing to delete on publish
-			create: create.filter((entry) => !isDeleted(entry)),
-			update: update.filter((entry) => !isDeleted(entry)),
-			delete: deleted.filter((id) => findIn(create, id) === -1),
-		};
+		return [
+			...rows
+				.filter((row) => !deleted.has(idOf(row)))
+				.map((row) => {
+					const update = isPlainObject(row) && change.update.find((entry) => String(entry[primaryKey]) === idOf(row));
+					return update ? mergeItem(collection, row as Record<string, any>, update) : row;
+				}),
+			...change.create,
+		];
 	}
 
 	function isChange(value: unknown): value is RelationalChange {
@@ -954,6 +1026,9 @@ export function useBlockLists({
 
 	async function getVersionId(collection: string, item: PrimaryKey, key: string, create: boolean) {
 		const cacheKey = versionKey(collection, item, key);
+		// Even a draft someone has since started again: edits made against the old one don't go into it
+		if (create && goneDrafts.has(cacheKey)) throw new DraftGoneError();
+
 		const cached = versionIds.get(cacheKey);
 		if (cached != null || (cached === null && !create)) return cached;
 

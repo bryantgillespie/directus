@@ -379,4 +379,29 @@ describe('EditableStore', () => {
 			expect(spy).toHaveBeenCalledWith(false);
 		});
 	});
+
+	describe('preview()', () => {
+		function textField(text: string) {
+			const item = createEditableElement({ collection: 'a', item: '1', fields: ['title'] });
+			item.element.textContent = text;
+			EditableStore.addItem(item);
+			return item;
+		}
+
+		it('shows the unsaved value in the field', () => {
+			const item = textField('Old');
+
+			EditableStore.preview({ collection: 'a', item: '1', changes: { title: 'New' } });
+
+			expect(item.element.textContent).toBe('New');
+		});
+
+		it('leaves the field being typed in alone', () => {
+			const item = textField('Typing…');
+
+			EditableStore.preview({ collection: 'a', item: '1', changes: { title: 'Stale' } }, item);
+
+			expect(item.element.textContent).toBe('Typing…');
+		});
+	});
 });

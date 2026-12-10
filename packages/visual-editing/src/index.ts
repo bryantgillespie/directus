@@ -178,6 +178,7 @@ export function remove(): void {
 	DraftRows.clear();
 	EditableStore.removeItems();
 	ListStore.removeItems();
+	DirectusFrame.disconnect();
 }
 
 export function disable(): { enable(): void } {

@@ -10,12 +10,13 @@ import {
 	type Item,
 	ITEM_FOCUS,
 	type PrimaryKey,
+	type SchemaOverview,
 	type ServerError,
 	type WebSocketClient,
 	WS_TYPE,
 } from '@directus/types';
-import { isDetailedUpdateSyntax, isObject } from '@directus/utils';
-import { isEqual, random, uniq } from 'lodash-es';
+import { getRelationInfo, isDetailedUpdateSyntax, isObject } from '@directus/utils';
+import { isEqual, isMatch, omit, random, uniq } from 'lodash-es';
 import getDatabase from '../../database/index.js';
 import { useLogger } from '../../logger/index.js';
 import { getSchema } from '../../utils/get-schema.js';
@@ -299,8 +300,10 @@ export class Room {
 				const { keys, collection: eventCollection } = meta as { keys: PrimaryKey[]; collection: string };
 
 				// Skip deletions for different versions
+				const roomVersion = this.version ?? this.scope;
+
 				const isVersionMatch =
-					this.version && eventCollection === 'directus_versions' && keys.some((key) => String(key) === this.version);
+					roomVersion && eventCollection === 'directus_versions' && keys.some((key) => String(key) === roomVersion);
 
 				// Skip deletions for different items (singletons have item=null)
 				const isItemMatch =
@@ -338,19 +341,40 @@ export class Room {
 	}
 
 	/**
-	 * The draft the item is edited in was saved. Its changes there can't be compared with the item, so clear
-	 * the ones nobody is still typing in.
+	 * The draft the item is edited in was saved, maybe by an edit to another block. Clears only the changes the
+	 * draft now holds for this item, so others' unsaved typing stays.
 	 */
 	async onScopeSave() {
-		const clients = await this.store(async (store) => {
-			const focused = new Set(Object.values(await store.get('focuses')));
-			const changes = await store.get('changes');
-			await store.set('changes', Object.fromEntries(Object.entries(changes).filter(([key]) => focused.has(key))));
-			return await store.get('clients');
-		});
+		try {
+			const schema = await getSchema();
+			const service = getService('directus_versions', { schema });
+			const version = await service.readOne(this.scope!);
 
-		for (const client of clients) {
-			this.send(client.uid, { action: ACTION.SERVER.SAVE });
+			const saved = findItemValues(schema, version['delta'] ?? {}, version['collection'], {
+				collection: this.collection,
+				item: this.item,
+			});
+
+			const { clients, cleared } = await this.store(async (store) => {
+				const changes = await store.get('changes');
+
+				const cleared = Object.keys(changes).filter((field) =>
+					saved.some((values) => field in values && isPersisted(changes[field], values[field])),
+				);
+
+				if (cleared.length) {
+					await store.set('changes', omit(changes, cleared));
+				}
+
+				return { clients: await store.get('clients'), cleared };
+			});
+
+			for (const client of clients) {
+				if (cleared.length) this.send(client.uid, { action: ACTION.SERVER.DISCARD, fields: cleared });
+				this.send(client.uid, { action: ACTION.SERVER.SAVE });
+			}
+		} catch (err) {
+			useLogger().error(err, `[Collab] Draft save handler failed for ${this.collection}/${this.item}`);
 		}
 	}
 
@@ -783,6 +807,94 @@ export function getRoomHash(
 	version: string | null,
 	scope: string | null = null,
 ) {
-	const parts = scope ? [collection, item, version, scope] : [collection, item, version];
-	return createHash('sha256').update(parts.join('-')).digest('hex');
+	// JSON keeps parts apart, so keys containing the separator can't collide
+	const parts = (scope ? [collection, item, version, scope] : [collection, item, version]).map((part) =>
+		part === null ? null : String(part),
+	);
+
+	return createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+}
+
+/**
+ * Every object in a version delta that holds the given item's values, e.g. its entry in a page's block changes.
+ * Follows the schema's relations from the version's collection, so another collection's row with the same key
+ * never matches.
+ */
+export function findItemValues(
+	schema: SchemaOverview,
+	delta: unknown,
+	collection: string,
+	target: { collection: string; item: PrimaryKey | null },
+): Item[] {
+	const found: Item[] = [];
+	if (target.item === null) return found;
+
+	const walk = (value: unknown, current: string) => {
+		if (Array.isArray(value)) return value.forEach((entry) => walk(entry, current));
+		if (!isObject(value)) return;
+
+		if (isChange(value)) {
+			for (const entry of [...(value.create ?? []), ...(value.update ?? [])]) walk(entry, current);
+			return;
+		}
+
+		const primaryKeyField = schema.collections[current]?.primary;
+
+		if (current === target.collection && primaryKeyField && String(value[primaryKeyField]) === String(target.item)) {
+			found.push(value as Item);
+		}
+
+		for (const [field, nested] of Object.entries(value)) {
+			const { relation, relationType } = getRelationInfo(schema.relations, current, field);
+			let related: unknown = null;
+
+			if (relationType === 'o2m') related = relation?.collection;
+			if (relationType === 'm2o') related = relation?.related_collection;
+			if (relationType === 'a2o') related = value[relation!.meta!.one_collection_field!];
+
+			if (typeof related === 'string' && related in schema.collections) walk(nested, related);
+		}
+	};
+
+	walk(delta, collection);
+
+	return found;
+}
+
+/** Each list of a detailed change is optional in a stored delta */
+function isChange(value: unknown): value is { create?: unknown[]; update?: unknown[]; delete?: unknown[] } {
+	return isObject(value) && ['create', 'update', 'delete'].some((action) => Array.isArray(value[action]));
+}
+
+/**
+ * Whether a pending change is in what a save stored. A relational change counts once every row it creates,
+ * updates, or deletes is there, since the stored change also holds other people's rows.
+ */
+function isPersisted(pending: unknown, stored: unknown) {
+	if (!isDetailedUpdateSyntax(pending)) return isEqual(pending, stored);
+	if (!isChange(stored)) return false;
+
+	const create = stored.create ?? [];
+	const update = stored.update ?? [];
+	const deleted = (stored.delete ?? []).map(String);
+
+	const findMatch = (entries: unknown[], entry: unknown) =>
+		entries.some((other) => isMatch(other as object, entry as object));
+
+	// Each pending create needs its own stored create, so two identical new rows aren't both matched by one
+	const unclaimed = [...create];
+
+	const claimCreate = (entry: unknown) => {
+		const index = unclaimed.findIndex((other) => isMatch(other as object, entry as object));
+		if (index === -1) return false;
+		unclaimed.splice(index, 1);
+		return true;
+	};
+
+	return (
+		pending.create.every(claimCreate) &&
+		// Updates to a row the version created fold into its create
+		pending.update.every((entry) => findMatch(update, entry) || findMatch(create, entry)) &&
+		pending.delete.every((key) => deleted.includes(String(key)))
+	);
 }

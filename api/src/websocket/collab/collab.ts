@@ -171,7 +171,9 @@ export class CollabHandler {
 							roomsToUpdate.map(async (room) => {
 								let relevantKeys: any[];
 
-								if (room.version) {
+								if (room.scope && event.collection === 'directus_versions') {
+									relevantKeys = [room.scope];
+								} else if (room.version) {
 									relevantKeys = [room.version];
 								} else if (room.item) {
 									relevantKeys = [room.item];
@@ -346,13 +348,16 @@ export class CollabHandler {
 
 			if (!accessAllowed) throw new ForbiddenError();
 
-			if (message.version) {
+			// A scope is a draft too, and its room hears the draft's unsaved typing
+			for (const version of [message.version, message.scope]) {
+				if (!version) continue;
+
 				const { accessAllowed: versionAccessAllowed } = await validateItemAccess(
 					{
 						accountability: client.accountability!,
 						action: 'read',
 						collection: 'directus_versions',
-						primaryKeys: [message.version],
+						primaryKeys: [version],
 					},
 					{ knex: db, schema },
 				);

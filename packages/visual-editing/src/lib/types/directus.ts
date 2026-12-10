@@ -94,6 +94,11 @@ export type InlineEditData = {
 	item: PrimaryKey;
 	field: string;
 	value: string;
+	/**
+	 * The text the edit started from, so the editor can tell when the site showed something other than the stored
+	 * value. Left out by earlier versions of this library.
+	 */
+	previous?: string;
 };
 
 export type SelectRowData = RowRef | null;

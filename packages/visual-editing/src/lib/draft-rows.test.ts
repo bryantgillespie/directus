@@ -29,6 +29,32 @@ describe('matchDraftRows', () => {
 	it('fails on a row the editor does not know', () => {
 		expect(matchDraftRows(['x', null], ['a', 'n1'], created)).toBeNull();
 	});
+
+	describe('when the site hides created rows', () => {
+		const typed = { n1: { collection: 'block_hero' }, n2: { collection: 'block_text' } };
+
+		it("doesn't give a visible row the id of a hidden one before it", () => {
+			expect(matchDraftRows([null], ['n1', 'n2'], typed, ['block_text'])).toEqual(['n2']);
+		});
+
+		it('fails when the rows left over share a collection', () => {
+			const same = { n1: { collection: 'block_text' }, n2: { collection: 'block_text' } };
+			expect(matchDraftRows([null], ['n1', 'n2'], same, ['block_text'])).toBeNull();
+		});
+
+		it("fails when the row's collection is unknown", () => {
+			expect(matchDraftRows([null], ['n1', 'n2'], typed, [null])).toBeNull();
+			expect(matchDraftRows([null], ['n1', 'n2'], typed)).toBeNull();
+		});
+
+		it('matches each stretch between real rows on its own', () => {
+			expect(matchDraftRows([null, 'a', null], ['n1', 'a', 'n2'], typed, ['block_hero', null, 'block_text'])).toEqual([
+				'n1',
+				null,
+				'n2',
+			]);
+		});
+	});
 });
 
 describe('DraftRows.stamp', () => {
@@ -88,6 +114,24 @@ describe('DraftRows.stamp', () => {
 
 		expect(DraftRows.stamp()).toBe(false);
 		expect(ListStore.getItemByKey('page')!.toData(() => undefined).rows).toEqual(['a']);
+	});
+
+	it('stamps the visible row with its own id when an earlier created row is hidden', () => {
+		setup();
+
+		DraftRows.set({
+			page: {
+				order: ['a', 'hidden', 'n1'],
+				created: {
+					hidden: { collection: 'block_hero', item: 'h1' },
+					n1: { collection: 'block_pricing', item: 'p1' },
+				},
+			},
+		});
+
+		expect(DraftRows.stamp()).toBe(true);
+		expect(EditableList.rowId(document.getElementById('new')!)).toBe('n1');
+		expect(document.getElementById('title')!.dataset['directusDraftItem']).toBe('p1');
 	});
 
 	it('removes stamps when the editor stops sending them', () => {

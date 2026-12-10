@@ -142,6 +142,7 @@ export function useBlockPresence({
 		if (blocks.saving.value || document.querySelector('.sortable-chosen')) return refresh();
 
 		const echoWait = ownSaveEnd + ECHO_DELAY - Date.now();
+		clearTimeout(echoTimer);
 		if (echoWait > 0) return void (echoTimer = setTimeout(refresh, echoWait));
 
 		refreshCanvas();
@@ -220,7 +221,6 @@ export function useBlockPresence({
 
 		return null;
 	}
-
 }
 
 function roomKey(collection: string, item: string | number) {

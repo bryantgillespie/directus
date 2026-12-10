@@ -244,8 +244,9 @@ router.post(
 		}
 
 		const patchRevision = req.query['patchRevision'] !== undefined && req.query['patchRevision'] !== 'false';
+		const mergeChanges = req.query['mergeChanges'] !== undefined && req.query['mergeChanges'] !== 'false';
 
-		const updatedVersion = await service.save(req.params['pk']!, req.body, { patchRevision });
+		const updatedVersion = await service.save(req.params['pk']!, req.body, { patchRevision, mergeChanges });
 
 		const result = assign(mainItem, updatedVersion);
 

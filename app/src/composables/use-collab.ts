@@ -253,10 +253,25 @@ export function useCollab(
 	function disconnect() {
 		connected.value = false;
 		joining = false;
+		releaseRoom();
+	}
+
+	/** Drops this composable's hold on its room; returns whether another one on the page still holds it */
+	function releaseRoom() {
+		let shared = false;
+
+		if (roomId.value) {
+			activeRooms[roomId.value] = (activeRooms[roomId.value] ?? 0) - 1;
+			shared = Number(activeRooms[roomId.value]) > 0;
+			if (!shared) delete activeRooms[roomId.value];
+		}
+
 		roomId.value = null;
 		connectionId.value = null;
 		users.value = [];
 		focused.value = {};
+
+		return shared;
 	}
 
 	const join = debounce(() => {
@@ -289,21 +304,18 @@ export function useCollab(
 		join.cancel();
 		joining = false;
 
-		if (roomId.value) {
-			activeRooms[roomId.value] = (activeRooms[roomId.value] ?? 0) - 1;
+		// Typing still waiting on the throttle belongs to this room, not the one joined next
+		onFieldUpdate.flush();
+		onFieldUnset.flush();
+		onFocus.cancel();
 
-			// If there is another use-collab going to the same room, don't disconnect yet.
-			if (Number(activeRooms[roomId.value]) === 0) {
-				sendMessage({
-					action: ACTION.CLIENT.LEAVE,
-				});
-			}
+		const room = roomId.value;
+		const shared = releaseRoom();
+
+		// If there is another use-collab going to the same room, don't disconnect yet.
+		if (room && !shared && connected.value) {
+			sdk.sendMessage({ type: WS_TYPE.COLLAB, action: ACTION.CLIENT.LEAVE, room });
 		}
-
-		roomId.value = null;
-		connectionId.value = null;
-		users.value = [];
-		focused.value = {};
 	}
 
 	eventHandlers.push(
@@ -464,11 +476,9 @@ export function useCollab(
 	}
 
 	async function receiveDelete() {
+		releaseRoom();
+
 		if (options.onDelete) {
-			roomId.value = null;
-			connectionId.value = null;
-			users.value = [];
-			focused.value = {};
 			options.onDelete();
 			return;
 		}
@@ -477,11 +487,6 @@ export function useCollab(
 			title: t('item_deleted'),
 			persist: true,
 		});
-
-		roomId.value = null;
-		connectionId.value = null;
-		users.value = [];
-		focused.value = {};
 
 		router.push(
 			item.value
@@ -505,10 +510,7 @@ export function useCollab(
 
 		if (message.connection === connectionId.value) {
 			joining = false;
-			roomId.value = null;
-			connectionId.value = null;
-			focused.value = {};
-			users.value = [];
+			releaseRoom();
 
 			setTimeout(join, Math.random() * 1000 + 500);
 		}
@@ -525,7 +527,8 @@ export function useCollab(
 
 			if (isEqual(initialValue, editValue)) {
 				delete edits.value[field];
-			} else if (isDetailedUpdateSyntax(editValue)) {
+			} else if (isDetailedUpdateSyntax(editValue) && !options.scope?.value) {
+				// Draft-scoped rooms send DISCARD for the relational changes a save stored, and keep the rest
 				delete edits.value[field];
 			} else if (isObject(editValue)) {
 				const relation = collection.value ? relationsStore.getRelationForField(collection.value, field) : null;

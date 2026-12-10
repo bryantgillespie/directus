@@ -203,6 +203,25 @@ describe('CollabHandler', () => {
 			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('articles', 1, 'v1', undefined, null);
 		});
 
+		test('checks read access to the scope draft', async () => {
+			vi.mocked(getSchema).mockResolvedValue({ collections: { blocks: {} }, relations: [] } as any);
+
+			vi.mocked(validateItemAccess).mockImplementation(async ({ collection }) => ({
+				accessAllowed: collection !== 'directus_versions',
+			}));
+
+			await expect(
+				handler.onJoin(mockClient, { action: 'join', collection: 'blocks', item: 1, scope: 'draft-1' } as any),
+			).rejects.toThrow();
+
+			expect(validateItemAccess).toHaveBeenCalledWith(
+				expect.objectContaining({ collection: 'directus_versions', primaryKeys: ['draft-1'] }),
+				expect.anything(),
+			);
+
+			expect(handler.roomManager.createRoom).not.toHaveBeenCalled();
+		});
+
 		test('propagates color to room.join', async () => {
 			vi.mocked(getSchema).mockResolvedValue({ collections: { articles: {} }, relations: [] } as any);
 			vi.mocked(validateItemAccess).mockResolvedValue({ accessAllowed: true });
@@ -884,6 +903,15 @@ describe('CollabHandler', () => {
 					keys: [1],
 				}),
 			);
+		});
+
+		test('forwards a draft delete to the rooms scoped to it', async () => {
+			const scoped = { scope: 'd1', version: null, item: 5, onDeleteHandler: vi.fn(), uid: 'room-s' };
+			handler.roomManager.rooms['scoped'] = scoped as any;
+
+			await busCallback({ collection: 'directus_versions', action: 'delete', keys: ['d1'] });
+
+			expect(scoped.onDeleteHandler).toHaveBeenCalledWith(expect.objectContaining({ keys: ['d1'] }));
 		});
 
 		test('forwards version updates to all versioned rooms', async () => {

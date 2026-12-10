@@ -1,0 +1,169 @@
+import { SchemaBuilder } from '@directus/schema-builder';
+import { describe, expect, test } from 'vitest';
+import { mergeDelta } from './merge-delta.js';
+
+const schema = new SchemaBuilder()
+	.collection('pages', (c) => {
+		c.field('id').id();
+		c.field('title').string();
+		c.field('blocks').o2m('blocks', 'page');
+	})
+	.collection('blocks', (c) => {
+		c.field('id').id();
+		c.field('page').m2o('pages');
+		c.field('author').m2o('authors');
+		c.field('cards').o2m('cards', 'block');
+		c.field('label').string();
+		c.field('sort').integer();
+	})
+	.collection('authors', (c) => {
+		c.field('id').id();
+		c.field('name').string();
+	})
+	.collection('cards', (c) => {
+		c.field('id').id();
+		c.field('block').m2o('blocks');
+		c.field('name').string();
+	})
+	.collection('slots', (c) => {
+		c.field('id').id();
+		c.field('collection').string();
+		c.field('item').a2o(['authors', 'cards']);
+	})
+	.build();
+
+const change = (parts: Partial<Record<'create' | 'update' | 'delete', any[]>>) => ({
+	create: [],
+	update: [],
+	delete: [],
+	...parts,
+});
+
+describe('mergeDelta', () => {
+	test('keeps updates to different rows from separate saves', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ update: [{ id: 1, label: 'A' }] }) },
+			{ blocks: change({ update: [{ id: 2, label: 'B' }] }) },
+		);
+
+		expect(result['blocks'].update).toEqual([
+			{ id: 1, label: 'A' },
+			{ id: 2, label: 'B' },
+		]);
+	});
+
+	test('combines updates to the same row', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ update: [{ id: 1, label: 'A' }] }) },
+			{ blocks: change({ update: [{ id: 1, sort: 3 }] }) },
+		);
+
+		expect(result['blocks'].update).toEqual([{ id: 1, label: 'A', sort: 3 }]);
+	});
+
+	test('folds updates of a created row into its create', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ create: [{ id: 9, label: 'New', sort: 1 }] }) },
+			{ blocks: change({ update: [{ id: 9, sort: 2 }] }) },
+		);
+
+		expect(result['blocks']).toEqual(change({ create: [{ id: 9, label: 'New', sort: 2 }] }));
+	});
+
+	test('drops the create of a created row that gets deleted', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ create: [{ id: 9 }], update: [{ id: 1, label: 'A' }] }) },
+			{ blocks: change({ delete: [9, 1] }) },
+		);
+
+		expect(result['blocks']).toEqual(change({ delete: [1] }));
+	});
+
+	test('merges changes nested in related items', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: change({ update: [{ id: 1, cards: change({ create: [{ id: 5, name: 'One' }] }) }] }) },
+			{
+				blocks: change({ update: [{ id: 1, cards: change({ create: [{ id: 6, name: 'Two' }] }), author: { id: 3 } }] }),
+			},
+		);
+
+		expect(result['blocks'].update[0].cards.create).toEqual([
+			{ id: 5, name: 'One' },
+			{ id: 6, name: 'Two' },
+		]);
+
+		expect(result['blocks'].update[0].author).toEqual({ id: 3 });
+	});
+
+	test('merges a related item edited in two saves', () => {
+		const result = mergeDelta(schema, 'blocks', { author: { id: 3, name: 'A' } }, { author: { id: 3, bio: 'B' } });
+
+		expect(result['author']).toEqual({ id: 3, name: 'A', bio: 'B' });
+	});
+
+	test("doesn't carry a related item's edits onto another item", () => {
+		const result = mergeDelta(schema, 'blocks', { author: { id: 3, name: 'Edited A' } }, { author: { id: 4 } });
+
+		expect(result['author']).toEqual({ id: 4 });
+	});
+
+	test('replaces related items without a key', () => {
+		const result = mergeDelta(schema, 'blocks', { author: { name: 'New A' } }, { author: { name: 'New B' } });
+
+		expect(result['author']).toEqual({ name: 'New B' });
+	});
+
+	test("doesn't merge an any-to-one item that switched collection", () => {
+		const result = mergeDelta(
+			schema,
+			'slots',
+			{ collection: 'authors', item: { id: 1, name: 'Author' } },
+			{ collection: 'cards', item: { id: 1 } },
+		);
+
+		expect(result).toEqual({ collection: 'cards', item: { id: 1 } });
+	});
+
+	test('merges an any-to-one item in the same collection', () => {
+		const result = mergeDelta(
+			schema,
+			'slots',
+			{ collection: 'cards', item: { id: 1, name: 'Card' } },
+			{ item: { id: 1, block: 2 } },
+		);
+
+		expect(result['item']).toEqual({ id: 1, name: 'Card', block: 2 });
+	});
+
+	test('replaces fields that are not relational changes on both sides', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ title: 'Old', blocks: [{ id: 1 }] },
+			{ title: 'New', blocks: change({ update: [{ id: 2 }] }) },
+		);
+
+		expect(result).toEqual({ title: 'New', blocks: change({ update: [{ id: 2 }] }) });
+	});
+
+	test('treats missing action lists as empty', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ blocks: { update: [{ id: 1, label: 'A' }] } },
+			{ blocks: { delete: [2] } },
+		);
+
+		expect(result['blocks']).toEqual(change({ update: [{ id: 1, label: 'A' }], delete: [2] }));
+	});
+});
