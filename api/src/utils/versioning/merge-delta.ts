@@ -26,6 +26,16 @@ export function mergeDelta(
 	base: Record<string, any>,
 	incoming: Record<string, any>,
 ): Record<string, any> {
+	assertChangeSizes(schema, collection, incoming);
+	return mergeInto(schema, collection, base, incoming);
+}
+
+function mergeInto(
+	schema: SchemaOverview,
+	collection: string,
+	base: Record<string, any>,
+	incoming: Record<string, any>,
+): Record<string, any> {
 	const result = { ...base };
 
 	for (const [field, value] of Object.entries(incoming)) {
@@ -64,7 +74,7 @@ export function mergeDelta(
 
 		result[field] =
 			nested && isSameItem(schema, related as string, current, value)
-				? mergeDelta(schema, related as string, current, value)
+				? mergeInto(schema, related as string, current, value)
 				: value;
 	}
 
@@ -79,10 +89,6 @@ function mergeChange(
 	sortField: string | null,
 ): Change {
 	const primaryKey = schema.collections[collection]?.primary ?? 'id';
-
-	if (incoming.create.length + incoming.update.length + incoming.delete.length > MAX_CHANGE_ENTRIES) {
-		throw new InvalidPayloadError({ reason: `A change can't hold more than ${MAX_CHANGE_ENTRIES} rows` });
-	}
 
 	const idOf = (entry: unknown) =>
 		isPlainObject(entry) && (entry as Record<string, any>)[primaryKey] != null
@@ -111,22 +117,39 @@ function mergeChange(
 		const index = id === null ? undefined : createIndex.get(id);
 
 		if (index !== undefined) {
-			create[index] = mergeDelta(schema, collection, create[index]!, entry);
+			create[index] = mergeInto(schema, collection, create[index]!, entry);
 		} else {
 			if (id !== null) createIndex.set(id, create.length);
 			create.push(entry);
 		}
 	}
 
+	const storedDeletes = new Set(base.delete.map(String));
+	const incomingDeletes = new Set(incoming.delete.map(String));
+	const positionKeys = new Set([primaryKey, sortField, '_user', '_date']);
+
 	for (const entry of incoming.update) {
 		const id = idOf(entry);
+
+		// Only a position for a row the draft deleted: a stale reorder, not an undo, so it can't bring the row back
+		if (
+			id !== null &&
+			storedDeletes.has(id) &&
+			!incomingDeletes.has(id) &&
+			Object.keys(entry).every((key) => positionKeys.has(key))
+		) {
+			throw new UnprocessableContentError({
+				reason: `${SORT_CONFLICT_REASON}: a row in the list was deleted since it was read`,
+			});
+		}
+
 		const inCreate = id === null ? undefined : createIndex.get(id);
 		const inUpdate = id === null ? undefined : updateIndex.get(id);
 
 		if (inCreate !== undefined) {
-			create[inCreate] = mergeDelta(schema, collection, create[inCreate]!, entry);
+			create[inCreate] = mergeInto(schema, collection, create[inCreate]!, entry);
 		} else if (inUpdate !== undefined) {
-			update[inUpdate] = mergeDelta(schema, collection, update[inUpdate]!, entry);
+			update[inUpdate] = mergeInto(schema, collection, update[inUpdate]!, entry);
 		} else {
 			if (id !== null) updateIndex.set(id, update.length);
 			update.push(entry);
@@ -187,6 +210,37 @@ function assertSortsFree(
 		throw new UnprocessableContentError({
 			reason: `${SORT_CONFLICT_REASON}: the list changed since it was read`,
 		});
+	}
+}
+
+/** Refuses a save with too many rows in one to-many field, at any depth, whether or not the draft holds a change there */
+function assertChangeSizes(schema: SchemaOverview, collection: string, value: unknown, depth = 0) {
+	if (!isPlainObject(value) || depth > 10) return;
+
+	const row = value as Record<string, any>;
+
+	for (const [field, nested] of Object.entries(row)) {
+		const { relation, relationType } = getRelationInfo(schema.relations, collection, field);
+		if (!relation || !relationType) continue;
+
+		if (relationType === 'o2m') {
+			let entries: unknown[] = [];
+			if (isChange(nested)) entries = [...(nested.create ?? []), ...(nested.update ?? []), ...(nested.delete ?? [])];
+			else if (Array.isArray(nested)) entries = nested;
+
+			if (entries.length > MAX_CHANGE_ENTRIES) {
+				throw new InvalidPayloadError({ reason: `A change can't hold more than ${MAX_CHANGE_ENTRIES} rows` });
+			}
+
+			for (const entry of entries) assertChangeSizes(schema, relation.collection, entry, depth + 1);
+			continue;
+		}
+
+		const related = relationType === 'm2o' ? relation.related_collection : row[relation.meta!.one_collection_field!];
+
+		if (typeof related === 'string' && related in schema.collections) {
+			assertChangeSizes(schema, related, nested, depth + 1);
+		}
 	}
 }
 

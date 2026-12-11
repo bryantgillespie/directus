@@ -87,6 +87,7 @@ const schema = new SchemaBuilder()
 		c.field('title').string();
 		c.field('body').json();
 		c.field('blocks').o2m('article_blocks', 'article_id');
+		c.field('slots').o2m('article_slots', 'article_id');
 	})
 	.options({ accountability: 'all' })
 	.collection('article_blocks', (c) => {
@@ -101,6 +102,13 @@ const schema = new SchemaBuilder()
 	.collection('block_authors', (c) => {
 		c.field('id').id();
 		c.field('name').string();
+	})
+	.options({ accountability: 'all' })
+	.collection('article_slots', (c) => {
+		c.field('id').id();
+		c.field('article_id').m2o('articles_with_json');
+		c.field('collection').string();
+		c.field('item').a2o(['block_authors', 'block_tags']);
 	})
 	.options({ accountability: 'all' })
 	.collection('block_tags', (c) => {
@@ -755,6 +763,74 @@ describe('Integration Tests', () => {
 
 				// Removing a row from a one-to-many unlinks it by default, which takes update, not delete
 				expect(calls).not.toContainEqual(expect.objectContaining({ action: 'delete', collection: 'article_blocks' }));
+			});
+
+			const nestedActions = () =>
+				vi
+					.mocked(validateAccess)
+					.mock.calls.map(([options]) => `${options.action}:${options.collection}`)
+					.filter((entry) => !entry.endsWith(':articles_with_json'));
+
+			const slotUpdate = { slots: { create: [], update: [{ id: 5, item: { id: 7, name: 'x' } }], delete: [] } };
+
+			test("checks a many-to-any row's collection from the draft when the save leaves it out", async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: {
+						slots: { create: [], update: [{ id: 5, collection: 'block_authors', item: { id: 7 } }], delete: [] },
+					},
+				});
+
+				await serviceAsUser.save(1, slotUpdate);
+
+				expect(nestedActions()).toEqual(expect.arrayContaining(['update:article_slots', 'update:block_authors']));
+			});
+
+			test("checks a many-to-any row's collection from the database when the draft doesn't hold it", async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				tracker.on.select('article_slots').response([{ collection: 'block_tags' }]);
+
+				await serviceAsUser.save(1, slotUpdate);
+
+				expect(nestedActions()).toEqual(expect.arrayContaining(['update:article_slots', 'update:block_tags']));
+			});
+
+			test("refuses a many-to-any change whose collection can't be found", async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				tracker.on.select('article_slots').response([]);
+
+				await expect(serviceAsUser.save(1, slotUpdate)).rejects.toThrow(/"collection" is required/);
+				expect(ItemsService.prototype.updateOne).not.toHaveBeenCalled();
+			});
+
+			test('refuses changes nested deeper than the permission check follows', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				// Each block holds a tag, each tag points back at a block, and so on
+				let block: Record<string, unknown> = { id: 1, label: 'deep' };
+
+				for (let level = 0; level < 6; level++) {
+					block = { id: 1, tags: { create: [], update: [{ id: 1, block_id: block }], delete: [] } };
+				}
+
+				await expect(serviceAsUser.save(1, { blocks: { create: [], update: [block], delete: [] } })).rejects.toThrow(
+					/nested more than/,
+				);
 			});
 
 			test('refuses the save when the caller may not edit the item', async () => {

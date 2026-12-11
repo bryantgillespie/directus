@@ -18,6 +18,7 @@ import {
 } from '@directus/types';
 import { deepMapWithSchema, getRelationInfo } from '@directus/utils';
 import Joi from 'joi';
+import type { Knex } from 'knex';
 import { assign, get, isEqual, isNil, isPlainObject, pick } from 'lodash-es';
 import objectHash from 'object-hash';
 import { getCache } from '../cache.js';
@@ -340,8 +341,9 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		if (opts?.mergeChanges && !this.knex.isTransaction) {
 			// Checks access (and a valid key) outside the transaction. A read inside it before the lock would fix
 			// MySQL's snapshot early, and the merge would then miss a save committed while this one waited.
-			const { collection, item } = await super.readOne(key, { fields: ['id', 'collection', 'item'] });
-			await this.authorizeSave(collection, item, delta);
+			const version = await super.readOne(key, { fields: ['id', 'collection', 'item', 'delta'] });
+			const { collection, item } = version;
+			await this.authorizeSave(collection, item, delta, version['delta']);
 
 			// Events and the cache clear wait for the commit, so listeners never read the version before it changed
 			let events: ActionEventParams[] = [];
@@ -389,7 +391,7 @@ export class VersionsService extends ItemsService<ContentVersion> {
 
 		const { item, collection, delta: existingDelta } = version;
 
-		if (!opts?.authorized) await this.authorizeSave(collection, item, delta);
+		if (!opts?.authorized) await this.authorizeSave(collection, item, delta, existingDelta);
 
 		const collectionInfo = getCollectionFromSchema(this.schema, collection);
 
@@ -514,7 +516,12 @@ export class VersionsService extends ItemsService<ContentVersion> {
 	 * change sets on it, and the collections of related rows it creates, updates, or deletes. Promoting checks the
 	 * final write again with the promoter's permissions.
 	 */
-	private async authorizeSave(collection: string, item: PrimaryKey | null, delta: Partial<Item>) {
+	private async authorizeSave(
+		collection: string,
+		item: PrimaryKey | null,
+		delta: Partial<Item>,
+		storedDelta: Partial<Item> | null,
+	) {
 		if (!this.accountability || this.accountability.admin) return;
 
 		const context = { schema: this.schema, knex: this.knex };
@@ -524,6 +531,7 @@ export class VersionsService extends ItemsService<ContentVersion> {
 		const fields = Object.keys(delta ?? {}).filter(
 			(field) => field in (collectionInfo?.fields ?? {}) && field !== collectionInfo?.primary,
 		);
+
 		const primaryKeys = item ? [item] : undefined;
 
 		await validateAccess({ accountability, action: 'read', collection, ...(primaryKeys && { primaryKeys }) }, context);
@@ -533,8 +541,11 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			context,
 		);
 
+		const stored = new Map<string, Record<string, unknown>>();
+		indexRows(this.schema, collection, storedDelta, stored);
+
 		const nested = new Set<string>();
-		collectRelatedActions(this.schema, collection, delta, nested);
+		await collectRelatedActions({ schema: this.schema, knex: this.knex, stored }, collection, delta, nested);
 
 		for (const entry of nested) {
 			const [action, related] = entry.split(':') as ['create' | 'update' | 'delete', string];
@@ -756,49 +767,133 @@ export class VersionsService extends ItemsService<ContentVersion> {
 	}
 }
 
+/** How deep relational changes may nest; deeper saves are refused rather than left unchecked */
+const MAX_DEPTH = 10;
+
+type RelatedContext = {
+	schema: SchemaOverview;
+	knex: Knex;
+	/** The stored delta's rows by "collection:key", for what a save leaves out */
+	stored: Map<string, Record<string, unknown>>;
+};
+
 /**
  * The related collections a delta writes to and how, as "action:collection" (e.g. "create:blocks"), following
  * relational changes and nested related items down through the schema.
  */
-function collectRelatedActions(
-	schema: SchemaOverview,
+async function collectRelatedActions(
+	context: RelatedContext,
 	collection: string,
 	value: unknown,
 	found: Set<string>,
 	depth = 0,
 ) {
-	if (!isPlainObject(value) || depth > 10) return;
+	if (!isPlainObject(value)) return;
 
-	for (const [field, nested] of Object.entries(value as Record<string, unknown>)) {
+	if (depth > MAX_DEPTH) {
+		throw new InvalidPayloadError({ reason: `Relational changes can't be nested more than ${MAX_DEPTH} levels deep` });
+	}
+
+	const { schema } = context;
+	const row = value as Record<string, unknown>;
+
+	for (const [field, nested] of Object.entries(row)) {
 		const { relation, relationType } = getRelationInfo(schema.relations, collection, field);
 		if (!relation || !relationType) continue;
 
-		let related: unknown = null;
-		if (relationType === 'o2m') related = relation.collection;
-		if (relationType === 'm2o') related = relation.related_collection;
-		if (relationType === 'a2o') related = (value as Record<string, unknown>)[relation.meta!.one_collection_field!];
-		if (typeof related !== 'string' || !(related in schema.collections)) continue;
+		let related: unknown = getRelatedCollection(relation, relationType, row);
 
-		const entries: [string, unknown][] = [];
+		// The merge takes a many-to-any row's collection from the draft or the database when the save leaves it out
+		if (relationType === 'a2o' && related == null && isPlainObject(nested)) {
+			related = await findStoredCollection(context, collection, row, relation.meta!.one_collection_field!);
 
-		if (isPlainObject(nested) && ALTERATION_ACTIONS.some((action) => Array.isArray((nested as any)[action]))) {
-			for (const action of ALTERATION_ACTIONS) {
-				for (const entry of ((nested as any)[action] ?? []) as unknown[]) entries.push([action, entry]);
+			if (related == null) {
+				throw new InvalidPayloadError({
+					reason: `"${relation.meta!.one_collection_field}" is required to change "${field}" in "${collection}"`,
+				});
 			}
-		} else if (Array.isArray(nested)) {
-			for (const entry of nested) entries.push(['update', entry]);
-		} else if (isPlainObject(nested)) {
-			const primaryKey = schema.collections[related]!.primary;
-			entries.push([(nested as Record<string, unknown>)[primaryKey] != null ? 'update' : 'create', nested]);
 		}
+
+		if (typeof related !== 'string' || !(related in schema.collections)) continue;
 
 		// Removing a row from a one-to-many only unlinks it unless the relation deletes deselected rows
 		const removes = relationType === 'o2m' && relation.meta?.one_deselect_action === 'delete' ? 'delete' : 'update';
 
-		for (const [listed, entry] of entries) {
+		for (const [listed, entry] of listEntries(schema, related, nested)) {
 			const action = listed === 'delete' ? removes : listed;
 			found.add(`${action}:${related}`);
-			collectRelatedActions(schema, related, entry, found, depth + 1);
+			await collectRelatedActions(context, related, entry, found, depth + 1);
 		}
 	}
+}
+
+/** Every row of a stored delta by collection and key */
+function indexRows(
+	schema: SchemaOverview,
+	collection: string,
+	value: unknown,
+	rows: Map<string, Record<string, unknown>>,
+	depth = 0,
+) {
+	if (!isPlainObject(value) || depth > MAX_DEPTH) return;
+
+	const row = value as Record<string, unknown>;
+	const key = row[schema.collections[collection]?.primary ?? 'id'];
+	if (key != null) rows.set(`${collection}:${String(key)}`, row);
+
+	for (const [field, nested] of Object.entries(row)) {
+		const { relation, relationType } = getRelationInfo(schema.relations, collection, field);
+		if (!relation || !relationType) continue;
+
+		const related = getRelatedCollection(relation, relationType, row);
+		if (typeof related !== 'string' || !(related in schema.collections)) continue;
+
+		for (const [, entry] of listEntries(schema, related, nested)) indexRows(schema, related, entry, rows, depth + 1);
+	}
+}
+
+async function findStoredCollection(
+	{ schema, knex, stored }: RelatedContext,
+	collection: string,
+	row: Record<string, unknown>,
+	collectionField: string,
+) {
+	const primaryKey = schema.collections[collection]?.primary ?? 'id';
+	const key = row[primaryKey];
+	if (key == null) return null;
+
+	const fromDraft = stored.get(`${collection}:${String(key)}`)?.[collectionField];
+	if (fromDraft != null) return fromDraft;
+
+	const fromDatabase = await knex.select(collectionField).from(collection).where(primaryKey, key).first();
+	return fromDatabase?.[collectionField] ?? null;
+}
+
+function getRelatedCollection(
+	relation: NonNullable<ReturnType<typeof getRelationInfo>['relation']>,
+	relationType: NonNullable<ReturnType<typeof getRelationInfo>['relationType']>,
+	row: Record<string, unknown>,
+): unknown {
+	if (relationType === 'o2m') return relation.collection;
+	if (relationType === 'm2o') return relation.related_collection;
+	if (relationType === 'a2o') return row[relation.meta!.one_collection_field!];
+	return null;
+}
+
+/** The rows a relational value lists, with the action each takes */
+function listEntries(schema: SchemaOverview, related: string, nested: unknown): [string, unknown][] {
+	const entries: [string, unknown][] = [];
+
+	if (isPlainObject(nested) && ALTERATION_ACTIONS.some((action) => Array.isArray((nested as any)[action]))) {
+		for (const action of ALTERATION_ACTIONS) {
+			for (const entry of ((nested as any)[action] ?? []) as unknown[]) entries.push([action, entry]);
+		}
+	} else if (Array.isArray(nested)) {
+		for (const entry of nested) entries.push(['update', entry]);
+	} else if (isPlainObject(nested)) {
+		const primaryKey = schema.collections[related]!.primary;
+		entries.push([(nested as Record<string, unknown>)[primaryKey] != null ? 'update' : 'create', nested]);
+	}
+
+	return entries;
 }

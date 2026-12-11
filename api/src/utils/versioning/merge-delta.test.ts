@@ -216,6 +216,46 @@ describe('mergeDelta', () => {
 		);
 	});
 
+	test('refuses a first save with too many rows, when the draft holds nothing for the field yet', () => {
+		const update = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, id) => ({ id }));
+
+		expect(() => mergeDelta(schema, 'pages', {}, { blocks: change({ update }) })).toThrow(/more than/);
+	});
+
+	test('refuses too many rows nested under another change', () => {
+		const update = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, id) => ({ id }));
+
+		expect(() =>
+			mergeDelta(schema, 'pages', {}, { blocks: change({ update: [{ id: 1, cards: change({ update }) }] }) }),
+		).toThrow(/more than/);
+	});
+
+	test('refuses a stale reorder that would bring back a row the draft deleted', () => {
+		const base = { blocks: change({ delete: [2] }) };
+
+		const incoming = {
+			blocks: change({
+				update: [
+					{ id: 2, sort: 1 },
+					{ id: 1, sort: 2 },
+				],
+			}),
+		};
+
+		expect(() => mergeDelta(sortedSchema, 'pages', base, incoming)).toThrow(/Sort conflict/);
+	});
+
+	test('an edit to a deleted row that sets more than its position still undoes the delete', () => {
+		const result = mergeDelta(
+			sortedSchema,
+			'pages',
+			{ blocks: change({ delete: [2] }) },
+			{ blocks: change({ update: [{ id: 2, sort: 1, label: 'Back' }] }) },
+		);
+
+		expect(result['blocks']).toEqual(change({ update: [{ id: 2, sort: 1, label: 'Back' }] }));
+	});
+
 	test('refuses a change with too many rows', () => {
 		const update = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, id) => ({ id }));
 
