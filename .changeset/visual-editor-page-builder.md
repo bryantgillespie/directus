@@ -1,0 +1,7 @@
+---
+'@directus/app': minor
+'@directus/visual-editing': minor
+'@directus/types': minor
+---
+
+Added a page builder to the visual editor with a block outline, a block palette to click or drag new blocks onto the page, inline text editing, drag to reorder, and live collaboration per block, with every change saved to the page's draft
