@@ -397,6 +397,26 @@ describe('switchVersion on edit click', () => {
 		expect(useNotificationsStore().add).not.toHaveBeenCalled();
 	});
 
+	it('refuses a versioned block on a draft instead of editing its own draft', async () => {
+		mockCollectionInfo.value = { meta: { versioning: true } };
+
+		const wrapper = mount(EditingLayer, {
+			global: mountOptions,
+			props: {
+				frameSrc: FRAME_SRC,
+				frameEl: mockFrameEl,
+				version: { key: 'draft', name: 'Draft' },
+				isBlockCollection: (collection: string) => collection === 'articles',
+			},
+		});
+
+		sendEdit();
+		await flushPromises();
+
+		expect(wrapper.find('[data-testid="overlay-item"]').exists()).toBe(false);
+		expect(useNotificationsStore().add).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+	});
+
 	it('does not emit switchVersion when collection has no versioning', async () => {
 		mockCollectionInfo.value = { meta: { versioning: false } };
 		const wrapper = mountEditingLayer(null);

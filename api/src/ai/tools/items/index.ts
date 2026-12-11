@@ -505,8 +505,9 @@ function getContextPage(context: ChatContext | undefined) {
 }
 
 /**
- * The editor shows a draft but doesn't know the page yet (e.g. the site's script isn't running). A plain
- * collection that can sit under a versioned one can't be routed to that draft, so writing it would go live.
+ * The editor shows a draft but doesn't know the page yet (e.g. the site's script isn't running). A collection
+ * that can sit under a versioned one can't be routed to that draft, so writing it would go live (or, for a
+ * versioned block, into its own draft that publishing the page wouldn't cover).
  */
 async function writesUnderUnknownDraftPage(
 	collection: string,
@@ -516,7 +517,6 @@ async function writesUnderUnknownDraftPage(
 ) {
 	const editor = context?.visualEditor;
 	if (!editor || editor.page || !isDraftVersionKey(editor.version)) return false;
-	if (await collectionHasVersioning(collection)) return false;
 
 	for (const parent of Object.keys(schema.collections)) {
 		if (parent === collection || isSystemCollection(parent)) continue;

@@ -422,7 +422,10 @@ describe('draft binding', () => {
 	const blockSchema = () =>
 		createSchema([
 			relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
-			relation('pages_blocks', 'item', null, { oneCollectionField: 'collection', oneAllowedCollections: ['block_hero'] }),
+			relation('pages_blocks', 'item', null, {
+				oneCollectionField: 'collection',
+				oneAllowedCollections: ['block_hero'],
+			}),
 		]);
 
 	test('refuses a published version for a block of the draft page', async () => {
@@ -438,6 +441,33 @@ describe('draft binding', () => {
 
 		expect(result).toMatchObject({ kind: 'refuse', token: WRITE_TARGET_REFUSAL.VERSION_CONFLICT });
 		expect(readParent).not.toHaveBeenCalled();
+	});
+
+	test('saves a versioned block into the open page draft, not its own draft', async () => {
+		const result = await resolveWriteTarget({
+			schema: blockSchema(),
+			target: { collection: 'block_hero', key: 9 },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages', 'block_hero'),
+			readParent: vi.fn(async () => ({ blocks: [{ id: 7, collection: 'block_hero', item: { id: 9 } }] })),
+		});
+
+		expect(result).toMatchObject({
+			kind: 'parent-version',
+			parent: { collection: 'pages', key: 1, versionKey: 'draft' },
+		});
+	});
+
+	test('keeps a versioned block in its own draft when no page draft is open', async () => {
+		const result = await resolveWriteTarget({
+			schema: blockSchema(),
+			target: { collection: 'block_hero', key: 9 },
+			hint: { explicitVersion: 'draft' },
+			collectionHasVersioning: versionedCollections('pages', 'block_hero'),
+			readParent: vi.fn(),
+		});
+
+		expect(result).toEqual({ kind: 'item-version', collection: 'block_hero', key: 9, versionKey: 'draft' });
 	});
 
 	test('refuses another version for the draft page itself', async () => {

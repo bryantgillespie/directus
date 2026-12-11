@@ -622,6 +622,14 @@ describe('items tool', () => {
 					save: MockedFunction<any>;
 				};
 
+				const versionCollections = (...collections: string[]) => {
+					vi.mocked(CollectionsService).mockImplementation(function () {
+						return {
+							readOne: vi.fn(async (collection) => ({ meta: { versioning: collections.includes(collection) } })),
+						} as unknown as CollectionsService;
+					});
+				};
+
 				beforeEach(() => {
 					mockVersionsService = {
 						readByQuery: vi.fn().mockResolvedValue([]),
@@ -673,6 +681,27 @@ describe('items tool', () => {
 								delete: [],
 							},
 						},
+						{ mergeChanges: true },
+					);
+				});
+
+				test('saves a versioned block into the page draft, not its own draft', async () => {
+					versionCollections('pages', 'block_cards');
+
+					await items.handler({
+						args: { action: 'update', collection: 'block_cards', keys: [12], data: { title: 'AI edit' } },
+						schema: nestedSchema,
+						accountability: mockAccountability,
+						context: draftPage,
+					});
+
+					expect(mockVersionsService.createOne).toHaveBeenCalledWith(
+						expect.objectContaining({ collection: 'pages', item: '1' }),
+					);
+
+					expect(mockVersionsService.save).toHaveBeenCalledWith(
+						'version-1',
+						expect.objectContaining({ blocks: expect.any(Object) }),
 						{ mergeChanges: true },
 					);
 				});
@@ -730,6 +759,21 @@ describe('items tool', () => {
 						});
 
 						expect(mockItemsService.readByQuery).toHaveBeenCalled();
+					});
+
+					test('refuses a versioned block too, instead of saving it to its own draft', async () => {
+						versionCollections('pages', 'block_cards');
+
+						await expect(
+							items.handler({
+								args: { action: 'update', collection: 'block_cards', keys: [12], data: { title: 'AI' } },
+								schema: nestedSchema,
+								accountability: mockAccountability,
+								context: unknownPage('draft'),
+							}),
+						).rejects.toThrow('DRAFT_PAGE_UNKNOWN');
+
+						expect(mockVersionsService.save).not.toHaveBeenCalled();
 					});
 
 					test('writes live on the published view', async () => {

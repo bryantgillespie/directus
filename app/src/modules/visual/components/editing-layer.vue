@@ -752,8 +752,9 @@ function useItemWithEdits() {
 		if (!success) return;
 		await nextTick();
 
-		// Block items without their own versioning are only editable as part of the page's draft
-		if (version && !collectionInfo.value?.meta?.versioning) {
+		// Blocks are only editable as part of the page's draft (through the panel), even ones with their own
+		// versioning, so one publish covers the page
+		if (version && (!collectionInfo.value?.meta?.versioning || isBlockCollection(collection.value))) {
 			notificationsStore.add({ title: t('visual_editor_not_in_draft'), type: 'warning' });
 			resetEditConfigData();
 			return;

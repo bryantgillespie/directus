@@ -149,8 +149,10 @@ export async function resolveWriteTarget(input: {
 
 	const versionKey = resolveVersionKey(hint);
 	const targetIsVersioned = await input.collectionHasVersioning(input.target.collection);
+	const parent = resolveParentRef(hint);
 
-	if (targetIsVersioned) {
+	// A versioned block under an open page draft goes into that draft like any other block, so one publish covers it
+	if (targetIsVersioned && !(await nestsUnderParentDraft(input, parent))) {
 		if (!versionKey || isPublishedVersionKey(versionKey)) {
 			return refuse(
 				WRITE_TARGET_REFUSAL.VERSIONING_REQUIRED,
@@ -165,8 +167,6 @@ export async function resolveWriteTarget(input: {
 			versionKey,
 		};
 	}
-
-	const parent = resolveParentRef(hint);
 
 	if (!parent) {
 		if (versionKey && !isPublishedVersionKey(versionKey)) {
@@ -320,6 +320,21 @@ function wrapInRelation(relation: ParentRelation, item: Item): Item {
 	}
 
 	return { [relation.parentField]: item };
+}
+
+async function nestsUnderParentDraft(
+	input: {
+		schema: SchemaOverview;
+		target: { collection: string; key: PrimaryKey };
+		collectionHasVersioning: (collection: string) => boolean | Promise<boolean>;
+	},
+	parent: ParentRef | null,
+) {
+	if (!parent || isPublishedVersionKey(parent.versionKey)) return false;
+	if (parent.collection === input.target.collection && sameKey(parent.key, input.target.key)) return false;
+	if (findParentRelationPaths(input.schema, parent.collection, input.target.collection).length === 0) return false;
+
+	return await input.collectionHasVersioning(parent.collection);
 }
 
 /** The draft the editor has open for a page (or an attached element's parent), if any */
