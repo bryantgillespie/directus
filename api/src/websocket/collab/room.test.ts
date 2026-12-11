@@ -1197,6 +1197,79 @@ describe('room', () => {
 		expect(await room.getFocusByUser('def')).toBeUndefined();
 	});
 
+	describe('entries of a JSON list', () => {
+		async function setup() {
+			const clientA = mockWebSocketClient({ uid: 'abc' });
+			const clientB = mockWebSocketClient({ uid: 'def' });
+			const item = getTestItem();
+			const uid = getRoomHash('coll', item, null);
+			const room = new Room(uid, 'coll', item, null, {}, mockMessenger);
+			await room.ensureInitialized();
+			await room.join(clientA);
+			await room.join(clientB);
+			vi.mocked(sanitizePayload).mockImplementation(async (payload) => payload);
+			return { room, clientA, clientB, uid };
+		}
+
+		test('lets two people focus different blocks in the same field', async () => {
+			const { room, clientA, clientB } = await setup();
+
+			expect(await room.focus(clientA, 'blocks.a')).toBe(true);
+			expect(await room.focus(clientB, 'blocks.b')).toBe(true);
+			expect(await room.focus(clientB, 'blocks.a')).toBe(false);
+		});
+
+		test("doesn't let the whole field and a block in it be focused by different people", async () => {
+			const { room, clientA, clientB } = await setup();
+
+			expect(await room.focus(clientA, 'blocks.a')).toBe(true);
+			expect(await room.focus(clientB, 'blocks')).toBe(false);
+
+			expect(await room.focus(clientA, 'blocks')).toBe(true);
+			expect(await room.focus(clientB, 'blocks.b')).toBe(false);
+			expect(await room.getConflictingFocus('blocks.b', 'def')).toBe('abc');
+			expect(await room.getConflictingFocus('blocks.b', 'abc')).toBeUndefined();
+		});
+
+		test("applies a patch to the held list, keeping another person's unsaved edits", async () => {
+			const { room, clientA, clientB, uid } = await setup();
+
+			const blocks = [
+				{ id: 'a', headline: 'A' },
+				{ id: 'b', headline: 'B' },
+			];
+
+			const patchA = { update: [{ id: 'a', headline: 'A2' }] };
+			await room.update(clientA, { blocks: [{ id: 'a', headline: 'A2' }, blocks[1]] }, { blocks: patchA });
+
+			// B started from the saved list, so its whole list still has the old A
+			const patchB = { update: [{ id: 'b', headline: 'B2' }] };
+			await room.update(clientB, { blocks: [blocks[0], { id: 'b', headline: 'B2' }] }, { blocks: patchB });
+
+			expect((await room.getChanges())['blocks']).toEqual([
+				{ id: 'a', headline: 'A2' },
+				{ id: 'b', headline: 'B2' },
+			]);
+
+			const toA = vi
+				.mocked(mockMessenger.sendClient)
+				.mock.calls.filter((c: any) => c[0] === 'abc' && c[1].action === 'update')
+				.at(-1)?.[1];
+
+			expect(toA).toEqual({
+				action: 'update',
+				field: 'blocks',
+				changes: [
+					{ id: 'a', headline: 'A2' },
+					{ id: 'b', headline: 'B2' },
+				],
+				patch: patchB,
+				type: 'collab',
+				room: uid,
+			});
+		});
+	});
+
 	test('focus allows refocus of same field', async () => {
 		const clientA = mockWebSocketClient({ uid: 'abc' });
 		const item = getTestItem();

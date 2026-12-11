@@ -7,6 +7,8 @@ import {
 	type ClientID,
 	type Color,
 	COLORS,
+	focusesConflict,
+	getFocusField,
 	type Item,
 	ITEM_FOCUS,
 	type PrimaryKey,
@@ -15,9 +17,16 @@ import {
 	type WebSocketClient,
 	WS_TYPE,
 } from '@directus/types';
-import { getRelationInfo, isDetailedUpdateSyntax, isObject } from '@directus/utils';
-import { isEqual, isMatch, omit, random, uniq } from 'lodash-es';
+import {
+	applyJsonListChange,
+	getRelationInfo,
+	isDetailedUpdateSyntax,
+	isJsonListChange,
+	isObject,
+	type JsonListChange,
+} from '@directus/utils';
 import type { Knex } from 'knex';
+import { isEqual, isMatch, omit, random, uniq } from 'lodash-es';
 import getDatabase from '../../database/index.js';
 import { useLogger } from '../../logger/index.js';
 import { getSchema } from '../../utils/get-schema.js';
@@ -353,6 +362,7 @@ export class Room {
 			// The handler reads the draft once for every room in it; called alone, the room reads it itself
 			const version =
 				draft === undefined ? await getService('directus_versions', { schema }).readOne(this.scope!) : draft;
+
 			if (!version) return;
 
 			const saved = findItemValues(schema, version['delta'] ?? {}, version['collection'], {
@@ -465,6 +475,15 @@ export class Room {
 		});
 	}
 
+	/** Who else holds a focus that can't be held with `focus`, e.g. on a block in a JSON field when `focus` is the whole field */
+	async getConflictingFocus(focus: string, except: ClientID) {
+		return this.store(async (store) => {
+			const focuses = await store.get('focuses');
+
+			return Object.entries(focuses).find(([uid, f]) => uid !== String(except) && focusesConflict(f, focus))?.[0];
+		});
+	}
+
 	/**
 	 * Client requesting to join a room. If the client hasn't entered the room already, add a new client.
 	 * Otherwise all users just will be informed again that the user has joined.
@@ -544,7 +563,9 @@ export class Room {
 				itemId: this.item,
 			})) as Item,
 			focuses: Object.fromEntries(
-				Object.entries(focuses).filter(([_, field]) => allowedFields === null || isFieldAllowed(allowedFields, field)),
+				Object.entries(focuses).filter(
+					([_, field]) => allowedFields === null || isFieldAllowed(allowedFields, getFocusField(field)),
+				),
 			),
 			connection: client.uid,
 			users: Array.from(clients).map((client) => ({
@@ -585,10 +606,26 @@ export class Room {
 	/**
 	 * Propagate an update to other clients
 	 */
-	async update(sender: WebSocketClient, changes: Record<string, unknown>) {
+	async update(
+		sender: WebSocketClient,
+		changes: Record<string, unknown>,
+		patches: Record<string, JsonListChange> = {},
+	) {
 		const { clients } = await this.store(async (store) => {
 			const existing_changes = await store.get('changes');
-			Object.assign(existing_changes, changes);
+
+			for (const [field, value] of Object.entries(changes)) {
+				const patch = patches[field];
+
+				// Another person's unsaved edits to other entries are in the list held here, so the patch applies to it
+				existing_changes[field] =
+					patch && isJsonListChange(patch) && field in existing_changes
+						? applyJsonListChange(existing_changes[field], patch)
+						: value;
+
+				changes[field] = existing_changes[field];
+			}
+
 			await store.set('changes', existing_changes);
 
 			return {
@@ -617,6 +654,7 @@ export class Room {
 						action: ACTION.SERVER.UPDATE,
 						field,
 						changes: sanitizedChanges[field],
+						...(patches[field] ? { patch: patches[field] } : {}),
 					});
 				}
 			}
@@ -683,6 +721,7 @@ export class Room {
 
 		for (const client of clients) {
 			if (!(await this.canHearScope(client, schema, knex))) continue;
+
 			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
 				schema,
 				knex,
@@ -725,12 +764,12 @@ export class Room {
 				return { success: true, clients, focusedField };
 			}
 
-			const currentFocuser = Object.entries(focuses).find(([_, f]) => f === field)?.[0];
+			// Any number of people can be on the item as a whole, and on different entries of a JSON list
+			const currentFocuser = Object.entries(focuses).find(
+				([uid, f]) => uid !== String(sender.uid) && focusesConflict(f, field),
+			)?.[0];
 
-			// Any number of people can be on the item as a whole
-			if (currentFocuser && currentFocuser !== sender.uid && field !== ITEM_FOCUS) {
-				return { success: false };
-			}
+			if (currentFocuser) return { success: false };
 
 			focuses[sender.uid] = field;
 			await store.set('focuses', focuses);
@@ -755,7 +794,7 @@ export class Room {
 				result.focusedField &&
 				result.focusedField !== ITEM_FOCUS &&
 				allowedFields !== null &&
-				!isFieldAllowed(allowedFields, result.focusedField)
+				!isFieldAllowed(allowedFields, getFocusField(result.focusedField))
 			)
 				continue;
 

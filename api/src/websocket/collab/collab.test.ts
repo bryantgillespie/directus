@@ -542,7 +542,7 @@ describe('CollabHandler', () => {
 			const mockRoom = {
 				hasClient: vi.fn().mockResolvedValue(true),
 				getCollection: vi.fn().mockResolvedValue('articles'),
-				getFocusByField: vi.fn().mockResolvedValue(null),
+				getConflictingFocus: vi.fn().mockResolvedValue(null),
 				collection: 'articles',
 				item: 1,
 			};
@@ -566,7 +566,7 @@ describe('CollabHandler', () => {
 			const mockRoom = {
 				hasClient: vi.fn().mockResolvedValue(true),
 				getCollection: vi.fn().mockResolvedValue('articles'),
-				getFocusByField: vi.fn().mockResolvedValue(null),
+				getConflictingFocus: vi.fn().mockResolvedValue(null),
 				collection: 'articles',
 				item: 1,
 			};
@@ -590,7 +590,7 @@ describe('CollabHandler', () => {
 			const mockRoom = {
 				hasClient: vi.fn().mockResolvedValue(true),
 				getCollection: vi.fn().mockResolvedValue('articles'),
-				getFocusByField: vi.fn().mockImplementation((field) => (field === 'title' ? 'other-client' : null)),
+				getConflictingFocus: vi.fn().mockImplementation((field) => (field === 'title' ? 'other-client' : null)),
 				update: vi.fn(),
 				collection: 'articles',
 				item: 1,
@@ -825,6 +825,76 @@ describe('CollabHandler', () => {
 					field: 'title',
 				} as any),
 			).rejects.toHaveProperty('extensions.reason', expect.stringMatching(/already focused by another user/i));
+		});
+	});
+
+	describe('onUpdate (list patch)', () => {
+		const schema = {
+			collections: { pages: { fields: { blocks: { type: 'json' }, title: { type: 'string' } } } },
+			relations: [],
+		};
+
+		function mockRoom(conflict: (focus: string) => string | undefined = () => undefined) {
+			return {
+				hasClient: vi.fn().mockResolvedValue(true),
+				getConflictingFocus: vi.fn().mockImplementation(async (focus: string) => conflict(focus)),
+				getFocusByUser: vi.fn(),
+				focus: vi.fn(),
+				update: vi.fn(),
+				collection: 'pages',
+				item: 1,
+			};
+		}
+
+		const message = (field: string, patch: unknown) =>
+			({
+				action: 'update',
+				room: 'room-uid',
+				field,
+				changes: [{ id: 'a', headline: 'A2' }],
+				patch,
+			}) as any;
+
+		test('applies a patch without taking a focus', async () => {
+			vi.mocked(getSchema).mockResolvedValue(schema as any);
+			const room = mockRoom();
+			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(room as any);
+			const patch = { update: [{ id: 'a', headline: 'A2' }] };
+
+			await handler.onUpdate(mockClient, message('blocks', patch));
+
+			expect(room.update).toHaveBeenCalledWith(
+				mockClient,
+				{ blocks: [{ id: 'a', headline: 'A2' }] },
+				{ blocks: patch },
+			);
+
+			expect(room.focus).not.toHaveBeenCalled();
+		});
+
+		test.each([
+			['a block someone else is on', 'blocks.a'],
+			['the whole field someone else is on', 'blocks'],
+		])('refuses a patch touching %s', async (_, held) => {
+			vi.mocked(getSchema).mockResolvedValue(schema as any);
+			const room = mockRoom((focus) => (focus === held ? 'other' : undefined));
+			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(room as any);
+
+			await expect(
+				handler.onUpdate(mockClient, message('blocks', { update: [{ id: 'a', headline: 'A2' }] })),
+			).rejects.toHaveProperty('extensions.reason', expect.stringMatching(/already focused by another user/i));
+
+			expect(room.update).not.toHaveBeenCalled();
+		});
+
+		test('refuses a patch to a field that holds no JSON', async () => {
+			vi.mocked(getSchema).mockResolvedValue(schema as any);
+			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(mockRoom() as any);
+
+			await expect(handler.onUpdate(mockClient, message('title', { update: [] }))).rejects.toHaveProperty(
+				'extensions.reason',
+				expect.stringMatching(/can't take a list change/i),
+			);
 		});
 	});
 

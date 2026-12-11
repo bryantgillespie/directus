@@ -1,7 +1,17 @@
 import { useEnv } from '@directus/env';
 import { ForbiddenError, InvalidPayloadError, ServiceUnavailableError } from '@directus/errors';
-import { ClientMessage, type Item, ITEM_FOCUS, type WebSocketClient, WS_TYPE } from '@directus/types';
-import { toArray } from '@directus/utils';
+import {
+	ClientMessage,
+	getFocusField,
+	getPartFocus,
+	type Item,
+	ITEM_FOCUS,
+	type SchemaOverview,
+	type WebSocketClient,
+	WS_TYPE,
+} from '@directus/types';
+import { isJsonListChange, toArray } from '@directus/utils';
+import type { Knex } from 'knex';
 import { difference, intersection, isEmpty, upperFirst } from 'lodash-es';
 import getDatabase from '../../database/index.js';
 import emitter from '../../emitter.js';
@@ -16,7 +26,7 @@ import { getMessageType } from '../utils/message.js';
 import { IRRELEVANT_COLLECTIONS } from './constants.js';
 import { Messenger } from './messenger.js';
 import { validateChanges } from './payload-permissions.js';
-import { RoomManager } from './room.js';
+import { type Room, RoomManager } from './room.js';
 import type {
 	DiscardMessage,
 	FocusMessage,
@@ -471,6 +481,11 @@ export class CollabHandler {
 
 		await this.checkFieldsAccess(client, room, message.field, 'update', { knex, schema });
 
+		if (message.patch !== undefined) {
+			await this.onPatch(client, room, message, { knex, schema });
+			return;
+		}
+
 		// Focus field before update to prevent concurrent overwrite conflicts
 		let focus = await room.getFocusByUser(client.uid);
 
@@ -509,6 +524,46 @@ export class CollabHandler {
 	}
 
 	/**
+	 * A change to some entries of the list in a JSON field, like a page's blocks. It needs no focus of its own, so
+	 * people work on different entries at once, but it can't touch an entry or the whole field someone else is on.
+	 */
+	private async onPatch(
+		client: WebSocketClient,
+		room: Room,
+		message: UpdateMessage,
+		{ knex, schema }: { knex: Knex; schema: SchemaOverview },
+	) {
+		const { field, patch, changes } = message;
+
+		if (schema.collections[room.collection]?.fields[field]?.type !== 'json' || !isJsonListChange(patch)) {
+			throw new InvalidPayloadError({ reason: `Field ${field} can't take a list change` });
+		}
+
+		if (!Array.isArray(changes)) {
+			throw new InvalidPayloadError({ reason: `A list change to ${field} needs the list it results in` });
+		}
+
+		const ids = [...(patch.create ?? []), ...(patch.update ?? [])]
+			.map((entry) => entry['id'])
+			.concat(patch.delete ?? [])
+			.filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');
+
+		for (const focus of [field, ...ids.map((id) => getPartFocus(field, id))]) {
+			if (await room.getConflictingFocus(focus, client.uid)) {
+				throw new ForbiddenError({ reason: `Field ${focus} is already focused by another user` });
+			}
+		}
+
+		await validateChanges({ [field]: changes }, room.collection, room.item, {
+			knex,
+			schema,
+			accountability: client.accountability,
+		});
+
+		await room.update(client, { [field]: changes }, { [field]: patch });
+	}
+
+	/**
 	 * Update multiple field values
 	 */
 	async onUpdateAll(client: WebSocketClient, message: UpdateAllMessage) {
@@ -528,9 +583,9 @@ export class CollabHandler {
 		const fields = Object.keys(message.changes ?? {});
 
 		for (const key of fields) {
-			const focus = await room.getFocusByField(key);
+			const focus = await room.getConflictingFocus(key, client.uid);
 
-			if (focus && focus !== client.uid) {
+			if (focus) {
 				delete message.changes?.[key];
 			}
 		}
@@ -558,7 +613,7 @@ export class CollabHandler {
 			});
 
 		if (message.field && message.field !== ITEM_FOCUS) {
-			await this.checkFieldsAccess(client, room, message.field, 'focus on');
+			await this.checkFieldsAccess(client, room, getFocusField(message.field), 'focus on');
 		}
 
 		if (!(await room.focus(client, message.field ?? null))) {

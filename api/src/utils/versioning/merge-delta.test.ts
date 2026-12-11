@@ -1,12 +1,13 @@
 import { SchemaBuilder } from '@directus/schema-builder';
 import { describe, expect, test } from 'vitest';
-import { MAX_CHANGE_ENTRIES, mergeDelta } from './merge-delta.js';
+import { getJsonListChangeFields, MAX_CHANGE_ENTRIES, mergeDelta } from './merge-delta.js';
 
 const schema = new SchemaBuilder()
 	.collection('pages', (c) => {
 		c.field('id').id();
 		c.field('title').string();
 		c.field('blocks').o2m('blocks', 'page');
+		c.field('content').json();
 	})
 	.collection('blocks', (c) => {
 		c.field('id').id();
@@ -262,5 +263,81 @@ describe('mergeDelta', () => {
 		expect(() => mergeDelta(schema, 'pages', { blocks: change({}) }, { blocks: change({ update }) })).toThrow(
 			/more than/,
 		);
+	});
+});
+
+describe('mergeDelta with a list in a JSON field', () => {
+	const published = {
+		content: [
+			{ id: 'a', type: 'hero', headline: 'A', buttons: [{ id: 'b1', label: 'One' }] },
+			{ id: 'b', type: 'cta', headline: 'B' },
+		],
+	};
+
+	test('applies a change to the published list when the draft has none', () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{ title: 'Draft' },
+			{ content: { update: [{ id: 'b', headline: 'B2' }] } },
+			published,
+		);
+
+		expect(result).toEqual({
+			title: 'Draft',
+			content: [published.content[0], { id: 'b', type: 'cta', headline: 'B2' }],
+		});
+	});
+
+	test("keeps two editors' edits to different blocks", () => {
+		const first = mergeDelta(schema, 'pages', {}, { content: { update: [{ id: 'a', headline: 'A2' }] } }, published);
+
+		const second = mergeDelta(
+			schema,
+			'pages',
+			first,
+			{ content: { update: [{ id: 'b', headline: 'B2' }] } },
+			published,
+		);
+
+		expect(second['content'].map((block: any) => block.headline)).toEqual(['A2', 'B2']);
+	});
+
+	test("applies a change to a block's own list", () => {
+		const result = mergeDelta(
+			schema,
+			'pages',
+			{},
+			{ content: { update: [{ id: 'a', buttons: { create: [{ id: 'b2', label: 'Two', sort: 1 }] } }] } },
+			published,
+		);
+
+		expect(result['content'][0].buttons).toEqual([
+			{ id: 'b2', label: 'Two' },
+			{ id: 'b1', label: 'One' },
+		]);
+	});
+
+	test('replaces the list when a save sends it whole', () => {
+		const result = mergeDelta(schema, 'pages', { content: published.content }, { content: [{ id: 'z' }] });
+		expect(result['content']).toEqual([{ id: 'z' }]);
+	});
+
+	test('refuses a change with too many entries', () => {
+		const create = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, index) => ({ id: String(index) }));
+		expect(() => mergeDelta(schema, 'pages', {}, { content: { create } })).toThrow();
+	});
+
+	test('names the fields that need their published list', () => {
+		expect(
+			getJsonListChangeFields(
+				schema,
+				'pages',
+				{ title: 'x' },
+				{ content: { create: [] }, title: { create: [] }, blocks: change({}) },
+			),
+		).toEqual(['content']);
+
+		expect(getJsonListChangeFields(schema, 'pages', { content: [] }, { content: { create: [] } })).toEqual([]);
 	});
 });

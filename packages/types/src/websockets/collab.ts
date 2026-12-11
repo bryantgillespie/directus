@@ -8,6 +8,26 @@ export const COLORS = ['purple', 'pink', 'blue', 'green', 'yellow', 'orange', 'r
 /** Focus on the item as a whole rather than one of its fields, e.g. a block selected in the visual editor */
 export const ITEM_FOCUS = '$item';
 
+/** A focus on one entry of a list inside a JSON field, like a page's block: `<field>.<entry id>` */
+export function getPartFocus(field: string, id: string | number) {
+	return `${field}.${id}`;
+}
+
+/** The field a focus is on, for a focus on one entry of a JSON list too */
+export function getFocusField(focus: string) {
+	const dot = focus.indexOf('.');
+	return dot === -1 ? focus : focus.slice(0, dot);
+}
+
+/**
+ * Two focuses can't be held at once by different people when they're on the same field, or one is on a whole JSON
+ * field and the other on an entry in it. Any number of people can be on the item as a whole.
+ */
+export function focusesConflict(a: string, b: string) {
+	if (a === ITEM_FOCUS || b === ITEM_FOCUS) return false;
+	return a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
+}
+
 export const ACTION = {
 	CLIENT: {
 		JOIN: 'join',
@@ -57,6 +77,11 @@ export const ClientMessage = z.discriminatedUnion('action', [
 		action: z.literal(ACTION.CLIENT.UPDATE),
 		field: z.string(),
 		changes: z.unknown().optional(),
+		/**
+		 * A change to the list in a JSON field, like `{ update: [{ id, ... }] }`, that `changes` is the result of.
+		 * The room applies it to the list it holds, so people changing different entries keep each other's edits.
+		 */
+		patch: z.unknown().optional(),
 	}),
 	BaseClientMessage.extend({
 		action: z.literal(ACTION.CLIENT.UPDATE_ALL),
@@ -153,6 +178,8 @@ export type BaseServerMessage =
 			action: typeof ACTION.SERVER.UPDATE;
 			field: string;
 			changes: unknown;
+			/** The list change `changes` came from, for clients to apply to their own list instead of replacing it */
+			patch?: unknown;
 	  }
 	| {
 			action: typeof ACTION.SERVER.FOCUS;

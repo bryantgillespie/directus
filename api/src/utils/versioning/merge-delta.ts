@@ -1,6 +1,6 @@
 import { InvalidPayloadError, UnprocessableContentError } from '@directus/errors';
 import type { PrimaryKey, SchemaOverview } from '@directus/types';
-import { getRelationInfo } from '@directus/utils';
+import { applyJsonListChange, getRelationInfo, isJsonListChange } from '@directus/utils';
 import { isPlainObject } from 'lodash-es';
 
 type Change = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
@@ -19,15 +19,31 @@ export const SORT_CONFLICT_REASON = 'Sort conflict';
  * relational field instead of the whole field. Creates and deletes add up, updates to the same row combine,
  * and updates or deletes of a row the version created change or drop its create entry. Anything that isn't
  * a relational change on both sides is replaced, as a plain save does.
+ *
+ * A change to a list inside a JSON field, like a page's blocks, applies to the draft's list, or to the published
+ * one (`published`) when the draft hasn't changed the field yet. The draft then stores the whole list.
  */
 export function mergeDelta(
 	schema: SchemaOverview,
 	collection: string,
 	base: Record<string, any>,
 	incoming: Record<string, any>,
+	published: Record<string, any> = {},
 ): Record<string, any> {
 	assertChangeSizes(schema, collection, incoming);
-	return mergeInto(schema, collection, base, incoming);
+	return mergeInto(schema, collection, base, incoming, published);
+}
+
+/** The JSON fields a save changes part of a list in, whose published value the merge needs if the draft has none */
+export function getJsonListChangeFields(
+	schema: SchemaOverview,
+	collection: string,
+	base: Record<string, any>,
+	incoming: Record<string, any>,
+): string[] {
+	return Object.entries(incoming)
+		.filter(([field, value]) => isJsonField(schema, collection, field) && isJsonListChange(value) && !(field in base))
+		.map(([field]) => field);
 }
 
 function mergeInto(
@@ -35,11 +51,19 @@ function mergeInto(
 	collection: string,
 	base: Record<string, any>,
 	incoming: Record<string, any>,
+	published: Record<string, any> = {},
 ): Record<string, any> {
 	const result = { ...base };
 
 	for (const [field, value] of Object.entries(incoming)) {
 		const current = base[field];
+
+		if (isJsonField(schema, collection, field) && isJsonListChange(value)) {
+			assertJsonChangeSize(value);
+			result[field] = applyJsonListChange(field in base ? current : published[field], value);
+			continue;
+		}
+
 		const { relation, relationType } = getRelationInfo(schema.relations, collection, field);
 
 		if (relationType === 'o2m' && relation && isChange(current) && isChange(value)) {
@@ -256,6 +280,18 @@ function isSameItem(schema: SchemaOverview, collection: string, base: unknown, i
 	const after = (incoming as Record<string, any>)[primaryKey];
 
 	return before != null && after != null && String(before) === String(after);
+}
+
+function isJsonField(schema: SchemaOverview, collection: string, field: string) {
+	return schema.collections[collection]?.fields[field]?.type === 'json';
+}
+
+function assertJsonChangeSize(change: { create?: unknown[]; update?: unknown[]; delete?: unknown[] }) {
+	const size = (change.create?.length ?? 0) + (change.update?.length ?? 0) + (change.delete?.length ?? 0);
+
+	if (size > MAX_CHANGE_ENTRIES) {
+		throw new InvalidPayloadError({ reason: `A change can't hold more than ${MAX_CHANGE_ENTRIES} rows` });
+	}
 }
 
 /** Each list of a detailed change is optional */

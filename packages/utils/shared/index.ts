@@ -1,6 +1,7 @@
 export * from './abbreviate-number.js';
 export * from './add-field-flag.js';
 export * from './adjust-date.js';
+export * from './apply-json-list-change.js';
 export * from './apply-options-data.js';
 export * from './array-helpers.js';
 export { compress, decompress } from './compress.js';

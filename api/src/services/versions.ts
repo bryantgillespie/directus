@@ -29,7 +29,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { getCollectionFromSchema } from '../utils/schema/get-collection-from-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
 import { transaction } from '../utils/transaction.js';
-import { mergeDelta } from '../utils/versioning/merge-delta.js';
+import { getJsonListChangeFields, mergeDelta } from '../utils/versioning/merge-delta.js';
 import { splitRecursive } from '../utils/versioning/split-recursive.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
@@ -487,10 +487,6 @@ export class VersionsService extends ItemsService<ContentVersion> {
 
 		this.trackChanges(revisionDelta, collection, existingDelta, date);
 
-		const finalVersionDelta = opts?.mergeChanges
-			? mergeDelta(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {})
-			: assign({}, existingDelta, revisionDelta);
-
 		const sudoService = new ItemsService(this.collection, {
 			knex: this.knex,
 			schema: this.schema,
@@ -499,6 +495,22 @@ export class VersionsService extends ItemsService<ContentVersion> {
 				admin: true,
 			},
 		});
+
+		let finalVersionDelta: Record<string, any>;
+
+		if (opts?.mergeChanges) {
+			const jsonFields = getJsonListChangeFields(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {});
+			let published: Record<string, any> = {};
+
+			if (jsonFields.length && item != null) {
+				const itemsService = new ItemsService(collection, { knex: this.knex, schema: this.schema });
+				published = (await itemsService.readOne(item, { fields: jsonFields })) ?? {};
+			}
+
+			finalVersionDelta = mergeDelta(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {}, published);
+		} else {
+			finalVersionDelta = assign({}, existingDelta, revisionDelta);
+		}
 
 		await sudoService.updateOne(key, { delta: finalVersionDelta }, ...deferred);
 
