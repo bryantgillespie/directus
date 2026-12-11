@@ -207,6 +207,20 @@ describe('block clicks while disabled', () => {
 		outer.enable();
 		expect(click()).toBe(true);
 	});
+
+	it("a disable() from before remove() can't resume the editor set up after it", async () => {
+		clickLinkInRow();
+		await apply({ directusUrl: 'https://directus.example.com' });
+		const stale = disable();
+
+		remove();
+		clickLinkInRow();
+		await apply({ directusUrl: 'https://directus.example.com' });
+		disable();
+
+		stale.enable();
+		expect(click()).toBe(false);
+	});
 });
 
 describe('disable()', () => {

@@ -831,7 +831,13 @@ async function collectRelatedActions(
 		const removes = relationType === 'o2m' && relation.meta?.one_deselect_action === 'delete' ? 'delete' : 'update';
 
 		for (const [listed, entry] of listEntries(schema, related, nested)) {
-			const action = listed === 'delete' ? removes : listed;
+			let action = listed === 'delete' ? removes : listed;
+
+			// Publishing creates a to-one row whose key doesn't exist yet, so it takes create, not update
+			if (listed === 'update' && relationType !== 'o2m' && !(await rowExists(context, related, entry))) {
+				action = 'create';
+			}
+
 			found.add(`${action}:${related}`);
 			await collectRelatedActions(context, related, entry, found, depth + 1);
 		}
@@ -878,6 +884,14 @@ async function findStoredCollection(
 
 	const fromDatabase = await knex.select(collectionField).from(collection).where(primaryKey, key).first();
 	return fromDatabase?.[collectionField] ?? null;
+}
+
+async function rowExists({ schema, knex, stored }: RelatedContext, collection: string, row: unknown) {
+	const primaryKey = schema.collections[collection]!.primary;
+	const key = (row as Record<string, unknown>)[primaryKey];
+	if (stored.has(`${collection}:${String(key)}`)) return true;
+
+	return !!(await knex.select(primaryKey).from(collection).where(primaryKey, key).first());
 }
 
 function getRelatedCollection(

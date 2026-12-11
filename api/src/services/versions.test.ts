@@ -795,6 +795,7 @@ describe('Integration Tests', () => {
 				});
 
 				tracker.on.select('article_slots').response([{ collection: 'block_tags' }]);
+				tracker.on.select('block_tags').response([{ id: 7 }]);
 
 				await serviceAsUser.save(1, slotUpdate);
 
@@ -830,12 +831,36 @@ describe('Integration Tests', () => {
 				},
 			);
 
+			test('checks a to-one row with a key that does not exist yet as a create', async () => {
+				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+					collection: 'articles_with_json',
+					item: 1,
+					delta: null,
+				});
+
+				tracker.on.select('article_slots').response([]);
+				tracker.on.select('block_tags').response([]);
+
+				await serviceAsUser.save(1, {
+					slots: {
+						create: [],
+						update: [{ id: 5, collection: 'block_tags', item: { id: 999, name: 'new' } }],
+						delete: [],
+					},
+				});
+
+				expect(nestedActions()).toEqual(expect.arrayContaining(['create:block_tags']));
+				expect(nestedActions()).not.toContain('update:block_tags');
+			});
+
 			test('refuses changes nested deeper than the permission check follows', async () => {
 				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
 					collection: 'articles_with_json',
 					item: 1,
 					delta: null,
 				});
+
+				tracker.on.select('article_blocks').response([{ id: 1 }]);
 
 				// Each block holds a tag, each tag points back at a block, and so on
 				let block: Record<string, unknown> = { id: 1, label: 'deep' };

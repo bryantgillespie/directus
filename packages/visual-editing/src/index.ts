@@ -118,6 +118,8 @@ export async function apply({
 /** Starts block selection, dragging and inline editing; set once the editor confirms block editing */
 let startBlockInteraction: (() => void) | null = null;
 let interactionSuspended = false;
+/** Bumped by remove(), so a disable() from before can't resume the editor set up after it */
+let interactionGeneration = 0;
 
 /**
  * While disabled, clicks reach the site again: links navigate and nothing gets selected or edited.
@@ -209,6 +211,7 @@ function sendLists() {
 export function remove(): void {
 	startBlockInteraction = null;
 	interactionSuspended = false;
+	interactionGeneration++;
 	DomObserver.stop();
 	PageManager.stop();
 	InlineEditor.stop();
@@ -224,11 +227,12 @@ export function remove(): void {
 export function disable(): { enable(): void } {
 	const items = EditableStore.disableItems();
 	const suspended = suspendBlockInteraction();
+	const generation = interactionGeneration;
 
 	return {
 		enable() {
 			EditableStore.enableItems(items);
-			if (suspended) resumeBlockInteraction();
+			if (suspended && generation === interactionGeneration) resumeBlockInteraction();
 		},
 	};
 }
