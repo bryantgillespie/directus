@@ -2,7 +2,7 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type { PaletteTargetData } from '@directus/visual-editing/types';
+import type { PaletteTargetData, RowRef } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil, uniqBy } from 'lodash-es';
@@ -195,6 +195,18 @@ function onLeftResizeStart(event: PointerEvent) {
 
 	handle.addEventListener('pointermove', onMove);
 	handle.addEventListener('lostpointercapture', onEnd);
+}
+
+/** The AI button on a block's toolbar: the block joins the assistant's context, so the assistant is shown */
+function onRowToContext(data: RowRef) {
+	onSiteRowToContext(data);
+
+	if (isMobile.value) {
+		mobileDrawerOpen.value = true;
+	} else {
+		chosenLeftTab.value = 'ai';
+		leftCollapsed.value = false;
+	}
 }
 
 function toggleLeftTab(tab: LeftTab) {
@@ -896,7 +908,7 @@ function useVersionSelection() {
 					@move-row="onSiteMoveRow"
 					@remove-row="onSiteRemoveRow"
 					@duplicate-row="onSiteDuplicateRow"
-					@row-to-context="onSiteRowToContext"
+					@row-to-context="onRowToContext"
 					@inline-edit="(data) => presence.trackCommit(data, onSiteInlineEdit(data))"
 					@inline-input="presence.onInlineInput"
 					@site-load="presence.resendPreviews"
