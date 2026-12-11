@@ -49,7 +49,12 @@ type SaveTarget = Pick<ListData, 'key' | 'collection' | 'item'>;
 type RelationalChange = { create: Record<string, any>[]; update: Record<string, any>[]; delete: PrimaryKey[] };
 
 /** Where a save goes, fixed when it's queued: the lists from the top-level item down, and the version */
-type WriteContext = { chain: ListData[]; key: string | null };
+type WriteContext = {
+	chain: ListData[];
+	key: string | null;
+	/** Rows the site couldn't show, having no id, were given one just before this change was built */
+	named?: boolean;
+};
 
 /** A row in a list's full order: its id, or the fixed sort of a draft-created row without one (integer keys) */
 type Slot = string | { sort: number | null };
@@ -830,7 +835,8 @@ export function useBlockLists({
 
 		const ok = await save(list, async (context) => {
 			const order = await withHiddenRows(list, visible, context);
-			const position = insertPosition(order, visible, index);
+			// An add at the end goes after rows that just got ids, which the site didn't list yet
+			const position = context.named && index === visible.length ? order.length : insertPosition(order, visible, index);
 			const slots: Slot[] = [...order.slice(0, position), { sort: null }, ...order.slice(position)];
 			const sorts = getSorts(slots);
 
@@ -998,7 +1004,9 @@ export function useBlockLists({
 			const partial = !isPlainObject(value) || getListFields(related).some((list) => !Array.isArray(value[list]));
 
 			if (id != null && partial) {
-				const published = (await readPublished(related, id, true, getCopyFields(related, depth + 1, linkedPath))) ?? {};
+				// Only a group the draft spells out may be missing; one named by id must be read to be copied
+				const published =
+					(await readPublished(related, id, isPlainObject(value), getCopyFields(related, depth + 1, linkedPath))) ?? {};
 
 				value = isPlainObject(value) ? mergeItem(related, published, value) : published;
 			}
@@ -1191,9 +1199,11 @@ export function useBlockLists({
 
 		return enqueue(async () => {
 			// A save that conflicts with one made since it read the list is built again from the fresh rows
+			const named = key ? await nameLinkedItems(chain, key) : false;
+
 			for (let attempt = 0; ; attempt++) {
 				try {
-					await writeChange(list, chain, key, await buildChange({ chain, key }));
+					await writeChange(list, chain, key, await buildChange({ chain, key, named }));
 					break;
 				} catch (error: any) {
 					if (!key || !isSortConflict(error) || attempt >= SAVE_RETRIES) throw error;
@@ -1204,6 +1214,29 @@ export function useBlockLists({
 			onSaved(list);
 			if (key) refreshDraft();
 		});
+	}
+
+	/**
+	 * Gives linked items the draft created without an id (e.g. a button group made on the item page) one,
+	 * with ids for their rows too, in a save of their own: the draft replaces such an item whole. Runs
+	 * before a change is built, so its rows are listed and counted, e.g. an add at the end goes after them.
+	 */
+	async function nameLinkedItems(chain: ListData[], key: string) {
+		let named = false;
+
+		for (let index = 1; index < chain.length; index++) {
+			const target = chain[index]!;
+			if (!linkOf(target)?.via) continue;
+
+			const { unnamed } = await resolveLinked(chain, index, await getDraft(chain[0]!, key));
+			if (!unnamed || fieldsStore.getPrimaryKeyFieldForCollection(target.collection)?.type !== 'uuid') continue;
+
+			const withKey = withNewIds(target.collection, withNewId(target.collection, unnamed));
+			await writeChange(target, chain.slice(0, index + 1), key, null, withKey);
+			named = true;
+		}
+
+		return named;
 	}
 
 	/**
@@ -1234,21 +1267,13 @@ export function useBlockLists({
 
 			if (link.via) {
 				const resolved = named ? null : await resolveLinked(chain, index, draft);
-				let linked = resolved?.item ?? null;
+				const linked = resolved?.item ?? null;
 				const owner = rowItemOf(target);
 				const isUuid = fieldsStore.getPrimaryKeyFieldForCollection(target.collection)?.type === 'uuid';
 
-				if (resolved?.unnamed) {
-					// Named first, in a save of its own: the draft replaces a linked item without an id whole
-					if (!isUuid) throw new LinkWithoutIdError();
-					// Its rows get ids too, so they show (and place) like any row the draft created
-					const withKey = withNewIds(target.collection, withNewId(target.collection, resolved.unnamed));
-					await writeChange(target, chain.slice(0, index + 1), key, null, withKey);
-					linked = withKey[getPrimaryKey(target.collection)];
-				}
-
-				// One the draft creates without an id couldn't be added to again before it's published
-				if (key && !named && linked == null && !isUuid) throw new LinkWithoutIdError();
+				// One the draft creates without an id couldn't be added to again before it's published. A uuid
+				// one was named before this change was built, so this is an integer key
+				if (resolved?.unnamed || (key && !named && linked == null && !isUuid)) throw new LinkWithoutIdError();
 
 				if (!key && linked != null) {
 					await write(target.collection, linked, payload, null);

@@ -64,6 +64,8 @@ type Db = Record<string, Record<string, any>>;
 let db: Db;
 let delta: Record<string, any> | null;
 let saves: { url: string; payload: Record<string, any> }[];
+/** Stores a draft save, for tests where a later save reads what an earlier one wrote */
+let storeSave: ((payload: Record<string, any>) => void) | null;
 
 function notFound() {
 	return Object.assign(new Error('Forbidden'), { response: { status: 403 } });
@@ -96,6 +98,7 @@ beforeEach(() => {
 
 	delta = null;
 	saves = [];
+	storeSave = null;
 
 	vi.mocked(api.get).mockImplementation(async (url: string) => {
 		if (url === '/versions') return { data: { data: [{ id: 'v1' }] } };
@@ -108,6 +111,7 @@ beforeEach(() => {
 
 	vi.mocked(api.post).mockImplementation(async (url: string, payload: any) => {
 		saves.push({ url, payload });
+		storeSave?.(payload);
 		return { data: { data: {} } };
 	});
 
@@ -291,14 +295,20 @@ describe('lists behind a to-one link', () => {
 
 		const blocks = await setup([pageList, buttonsList({ rows: [] })]);
 
-		await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'Second' }, 1);
+		// The naming save replaces the draft's group, as the server's merge does for one without an id
+		storeSave = (payload) => {
+			if (saves.length === 1) delta = payload;
+		};
+
+		// The outline's add at the end: the site lists no rows, since the group's button had no id
+		await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'Second' }, 0);
 
 		const named = savedGroup(0);
 		expect(named.id).toEqual(expect.any(String));
 		// Its button gets an id too, so the outline lists it and the new one goes after it
 		expect(named.buttons.create).toEqual([{ id: expect.any(String), label: 'FromContent', sort: 1 }]);
 		expect(savedGroup(1).id).toBe(named.id);
-		expect(savedGroup(1).buttons.create).toEqual([expect.objectContaining({ label: 'Second' })]);
+		expect(savedGroup(1).buttons.create).toEqual([expect.objectContaining({ label: 'Second', sort: 2 })]);
 	});
 
 	describe('with integer keys on the group', () => {
@@ -404,6 +414,23 @@ describe('lists behind a to-one link', () => {
 
 			expect(copy.button_group.id).not.toBe('OTHER');
 			expect(copy.button_group.buttons.create).toEqual([{ id: expect.any(String), sort: 1, label: 'Other' }]);
+		});
+
+		it("doesn't save a copy when the group the draft names by id can't be read", async () => {
+			delete db['block_button_group/OTHER'];
+
+			delta = {
+				blocks: {
+					create: [],
+					update: [{ id: 'J', collection: 'block_hero', item: { id: 'H', button_group: 'OTHER' } }],
+					delete: [],
+				},
+			};
+
+			const blocks = await setup([pageList, buttonsList()]);
+			await blocks.duplicate(blocks.lists.value[0]!, 'J');
+
+			expect(saves).toEqual([]);
 		});
 	});
 
