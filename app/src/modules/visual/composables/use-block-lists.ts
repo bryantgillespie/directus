@@ -1357,7 +1357,10 @@ export function useBlockLists({
 		if (!info) return false;
 
 		if (schema.type === 'json') {
-			const { id: _id, type: _type, ...edits } = values;
+			// An entry's `type` names its block type, unless its list has none (a repeater), where it's a field like any other
+			const { id: _id, ...rest } = values;
+			const { type: _type, ...typed } = rest;
+			const edits = getJsonType(info.collection)?.type === null ? rest : typed;
 			return saveJson(list, { update: [{ id: row, ...edits }] }, () => markSaved(info.collection, row));
 		}
 

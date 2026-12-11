@@ -2,6 +2,7 @@ import { ErrorCode } from '@directus/errors';
 import { getEndpoint } from '@directus/utils';
 import { merge } from 'lodash-es';
 import { computed, MaybeRefOrGetter, ref, Ref, toValue, watch } from 'vue';
+import api from '@/api';
 import { RelationM2O } from '@/composables/use-relation-m2o';
 import sdk, { requestEndpoint } from '@/sdk';
 import { isCollectionInactive } from '@/utils/collection-status';
@@ -42,6 +43,11 @@ export function useRelationSingle<T extends Record<string, any>>(
 
 		const pkField = relation.value.relatedPrimaryKeyField.field;
 
+		if (relation.value.inJson && typeof item === 'object') {
+			saveLinked(item, pkField);
+			return;
+		}
+
 		// make sure when updating from an existing primary key, we also have it inside the changes
 		if (value.value && typeof item === 'object' && pkField in item === false) {
 			const existingPk: string | number = typeof value.value === 'object' ? value.value[pkField] : value.value;
@@ -54,6 +60,25 @@ export function useRelationSingle<T extends Record<string, any>>(
 
 	function remove() {
 		value.value = null;
+	}
+
+	/** A JSON value can't hold the linked item's edits, so a created or edited item is saved now and linked by key */
+	async function saveLinked(item: Record<string, any>, pkField: string) {
+		const endpoint = getEndpoint(relation.value!.relatedCollection.collection);
+		const existing = item[pkField] ?? (value.value && typeof value.value !== 'object' ? value.value : null);
+		const { [pkField]: _, ...edits } = item;
+
+		try {
+			const response = existing
+				? await api.patch(`${endpoint}/${encodeURIComponent(existing)}`, edits, { params: { fields: [pkField] } })
+				: await api.post(endpoint, edits, { params: { fields: [pkField] } });
+
+			const key = response.data.data[pkField];
+			if (key === value.value) await getDisplayItem();
+			else value.value = key;
+		} catch (error) {
+			unexpectedError(error);
+		}
 	}
 
 	async function refresh() {

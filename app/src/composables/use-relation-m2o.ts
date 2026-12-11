@@ -10,6 +10,8 @@ export type RelationM2O = {
 	relatedCollection: Collection;
 	relatedPrimaryKeyField: Field;
 	type: 'm2o';
+	/** A link from inside a JSON value, which only stores the linked item's primary key, see `linkInJson` */
+	inJson?: boolean;
 };
 
 /*
@@ -41,6 +43,7 @@ export function useRelationM2O(collection: Ref<string>, field: Ref<string>) {
 			relatedCollection: collectionsStore.getCollection(relation.related_collection!),
 			relatedPrimaryKeyField: fieldsStore.getPrimaryKeyFieldForCollection(relation.related_collection!),
 			type: 'm2o',
+			inJson: !relation.meta && !relation.schema,
 		} as RelationM2O;
 	});
 
