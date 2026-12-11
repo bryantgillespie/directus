@@ -10,6 +10,7 @@ import type {
 } from '@directus/visual-editing/types';
 import { computed, type Ref, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useContextStaging } from '@/ai/composables/use-context-staging';
 import type EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockAiTools } from '@/modules/visual/composables/use-block-ai-tools';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
@@ -48,6 +49,7 @@ export function useSiteBlocks({
 	const fieldsStore = useFieldsStore();
 	const permissionsStore = usePermissionsStore();
 	const notificationsStore = useNotificationsStore();
+	const { stageVisualElement } = useContextStaging();
 
 	const rootList = computed(() => blocks.lists.value.find((list) => !list.parent) ?? null);
 
@@ -127,6 +129,7 @@ export function useSiteBlocks({
 		onSiteMoveRow,
 		reorder,
 		onSiteDuplicateRow,
+		onSiteRowToContext,
 		onSiteRemoveRow,
 		onRemoveRequest,
 		confirmRemove,
@@ -216,6 +219,24 @@ export function useSiteBlocks({
 	function onSiteDuplicateRow({ key, row }: RowRef) {
 		const list = blocks.lists.value.find((candidate) => candidate.key === key);
 		if (list) blocks.duplicate(list, row);
+	}
+
+	/** The AI button on a block's toolbar: a JSON block is named by its path in the page's field */
+	function onSiteRowToContext({ key, row }: RowRef) {
+		const list = blocks.lists.value.find((candidate) => candidate.key === key);
+		const info = list && blocks.rowInfo.value[`${key}:${row}`];
+		if (!list || !info) return;
+
+		if (blocks.isJsonList(list)) {
+			stageVisualElement({
+				key: `${key}:${row}`,
+				collection: list.collection,
+				item: list.item,
+				fields: [`${list.field}.${row}`],
+			});
+		} else {
+			stageVisualElement({ key: `${key}:${row}`, collection: info.collection, item: info.item });
+		}
 	}
 
 	function onRemoveRequest(list: ListData, row: string) {

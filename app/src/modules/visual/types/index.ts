@@ -26,6 +26,7 @@ export type ReceiveData =
 	| { action: 'moveRow'; data: MoveRowData }
 	| { action: 'removeRow'; data: RowRef }
 	| { action: 'duplicateRow'; data: RowRef }
+	| { action: 'rowToContext'; data: RowRef }
 	| { action: 'inlineEdit'; data: InlineEditData }
 	| { action: 'inlineInput'; data: InlineInputData }
 	| { action: 'paletteTarget'; data: PaletteTargetData }

@@ -119,6 +119,7 @@ const {
 	onSiteMoveRow,
 	reorder,
 	onSiteDuplicateRow,
+	onSiteRowToContext,
 	onSiteRemoveRow,
 	onRemoveRequest,
 	confirmRemove,
@@ -942,6 +943,7 @@ function useVersionSelection() {
 					@move-row="onSiteMoveRow"
 					@remove-row="onSiteRemoveRow"
 					@duplicate-row="onSiteDuplicateRow"
+					@row-to-context="onSiteRowToContext"
 					@inline-edit="(data) => presence.trackCommit(data, onSiteInlineEdit(data))"
 					@inline-input="presence.onInlineInput"
 					@site-load="presence.resendPreviews"

@@ -174,6 +174,7 @@ export type ReceiveAction =
 	| 'moveRow'
 	| 'removeRow'
 	| 'duplicateRow'
+	| 'rowToContext'
 	| 'inlineEdit'
 	| 'inlineInput'
 	| 'paletteTarget'

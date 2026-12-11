@@ -83,6 +83,7 @@ watch(target, (value) => {
 		@move-row="site.onSiteMoveRow"
 		@remove-row="site.onSiteRemoveRow"
 		@duplicate-row="site.onSiteDuplicateRow"
+		@row-to-context="site.onSiteRowToContext"
 		@inline-edit="site.onSiteInlineEdit"
 		@saved="(data) => emit('saved', data)"
 		@switch-version="(key, onSwitched) => emit('switchVersion', key, onSwitched)"

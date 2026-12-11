@@ -85,6 +85,8 @@ const emit = defineEmits<{
 	moveRow: [data: MoveRowData];
 	removeRow: [data: RowRef];
 	duplicateRow: [data: RowRef];
+	/** The AI button on a block's toolbar */
+	rowToContext: [data: RowRef];
 	inlineEdit: [data: InlineEditData];
 	inlineInput: [data: InlineInputData];
 	paletteTarget: [data: PaletteTargetData];
@@ -225,6 +227,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 
 		if (action === 'removeRow') emit('removeRow', data as RowRef);
 		if (action === 'duplicateRow') emit('duplicateRow', data as RowRef);
+		if (action === 'rowToContext') emit('rowToContext', data as RowRef);
 		// Only fields this editor marked inline-editable, so a script on the site can't write other fields
 		if (action === 'inlineEdit' && isInlineField(data)) emit('inlineEdit', data as InlineEditData);
 		if (action === 'inlineInput' && isInlineField(data)) emit('inlineInput', data as InlineInputData);

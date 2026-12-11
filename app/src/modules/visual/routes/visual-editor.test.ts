@@ -17,6 +17,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { SIDEBAR_DEFAULT_SIZE, SIDEBAR_MIN_SIZE } from '@/views/private/private-view/stores/sidebar';
 
 vi.mock('@unhead/vue', () => ({ useHead: vi.fn() }));
+vi.mock('@/ai/composables/use-context-staging', () => ({ useContextStaging: () => ({ stageVisualElement: vi.fn() }) }));
 vi.mock('@directus/format-title', () => ({ default: (str: string) => str ?? '' }));
 
 vi.mock('@/composables/use-permissions', () => ({

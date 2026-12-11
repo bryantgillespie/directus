@@ -41,6 +41,8 @@ type Callbacks = {
 	onSelect: (data: RowRef | null) => void;
 	onRemove: (data: RowRef) => void;
 	onDuplicate: (data: RowRef) => void;
+	/** Puts the block into the AI assistant's context; the button shows only when the editor has AI */
+	onAddToContext?: (data: RowRef) => void;
 	onPaletteTarget: (data: PaletteTargetData) => void;
 	/** The spot for the release's position, so the editor doesn't drop at one reported a frame earlier */
 	onPaletteDrop?: (data: PaletteTargetData) => void;
@@ -79,6 +81,7 @@ export class BlockOverlay {
 		bar: HTMLElement;
 		grip: HTMLButtonElement;
 		label: HTMLElement;
+		ai: HTMLButtonElement;
 		duplicate: HTMLButtonElement;
 		remove: HTMLButtonElement;
 	} | null = null;
@@ -431,7 +434,7 @@ export class BlockOverlay {
 	}
 
 	private static renderBar() {
-		const { bar, label, duplicate, remove } = BlockOverlay.els!;
+		const { bar, label, ai, duplicate, remove } = BlockOverlay.els!;
 		const target = BlockOverlay.barTarget();
 
 		if (!target || BlockOverlay.drag || BlockOverlay.palette) {
@@ -441,12 +444,14 @@ export class BlockOverlay {
 
 		const text = BlockOverlay.labels[target.list.key]?.[EditableList.rowId(target.row)] ?? '';
 		const capabilities = ListStore.getCapabilities(target.list);
-		const content = JSON.stringify([text, capabilities]);
+		const showAi = Boolean(BlockOverlay.callbacks?.onAddToContext && new DirectusFrame().isAiEnabled());
+		const content = JSON.stringify([text, capabilities, showAi]);
 		const resized = bar.style.display === 'none' || BlockOverlay.barContent !== content;
 
 		label.textContent = text;
 		bar.classList.toggle(`${BlockOverlay.PREFIX}-bar-selected`, target === BlockOverlay.selected);
 		bar.classList.toggle(`${BlockOverlay.PREFIX}-bar-static`, !capabilities?.move);
+		ai.style.display = showAi ? '' : 'none';
 		duplicate.style.display = capabilities?.duplicate ? '' : 'none';
 		remove.style.display = capabilities?.remove ? '' : 'none';
 		bar.style.display = '';
@@ -562,6 +567,13 @@ export class BlockOverlay {
 		if (!target) return;
 
 		BlockOverlay.callbacks?.onDuplicate({ key: target.list.key, row: EditableList.rowId(target.row) });
+	};
+
+	private static onAiClick = () => {
+		const target = BlockOverlay.barTarget();
+		if (!target) return;
+
+		BlockOverlay.callbacks?.onAddToContext?.({ key: target.list.key, row: EditableList.rowId(target.row) });
 	};
 
 	private static onRemoveClick = () => {
@@ -874,6 +886,12 @@ export class BlockOverlay {
 		label.className = `${p}-label`;
 		grip.appendChild(label);
 
+		const ai = document.createElement('button');
+		ai.type = 'button';
+		ai.className = `${p}-action`;
+		ai.innerHTML = BlockOverlay.ICON_AI;
+		ai.addEventListener('click', BlockOverlay.onAiClick);
+
 		const duplicate = document.createElement('button');
 		duplicate.type = 'button';
 		duplicate.className = `${p}-action`;
@@ -888,20 +906,23 @@ export class BlockOverlay {
 
 		const messages = new DirectusFrame().getMessages();
 		grip.title = messages?.dragBlock ?? 'Drag to move';
+		ai.title = messages?.addToContext ?? 'Add to AI context';
+		ai.setAttribute('aria-label', ai.title);
 		duplicate.title = messages?.duplicateBlock ?? 'Duplicate';
 		duplicate.setAttribute('aria-label', duplicate.title);
 		remove.title = messages?.deleteBlock ?? 'Delete';
 		remove.setAttribute('aria-label', remove.title);
 
-		bar.append(grip, duplicate, remove);
+		bar.append(grip, ai, duplicate, remove);
 		container.append(zone, hover, selection, line, bar, ghost);
 		OverlayManager.getGlobalOverlay().appendChild(container);
 
-		BlockOverlay.els = { hover, selection, zone, line, ghost, bar, grip, label, duplicate, remove };
+		BlockOverlay.els = { hover, selection, zone, line, ghost, bar, grip, label, ai, duplicate, remove };
 	}
 
 	// Material Symbols "drag_indicator", "content_copy", and "delete"
 	private static readonly ICON_GRIP = `<svg viewBox="0 -960 960 960" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M360-160q-33 0-56.5-23.5T280-240q0-33 23.5-56.5T360-320q33 0 56.5 23.5T440-240q0 33-23.5 56.5T360-160Zm240 0q-33 0-56.5-23.5T520-240q0-33 23.5-56.5T600-320q33 0 56.5 23.5T680-240q0 33-23.5 56.5T600-160ZM360-400q-33 0-56.5-23.5T280-480q0-33 23.5-56.5T360-560q33 0 56.5 23.5T440-480q0 33-23.5 56.5T360-400Zm240 0q-33 0-56.5-23.5T520-480q0-33 23.5-56.5T600-560q33 0 56.5 23.5T680-480q0 33-23.5 56.5T600-400ZM360-640q-33 0-56.5-23.5T280-720q0-33 23.5-56.5T360-800q33 0 56.5 23.5T440-720q0 33-23.5 56.5T360-640Zm240 0q-33 0-56.5-23.5T520-720q0-33 23.5-56.5T600-800q33 0 56.5 23.5T680-720q0 33-23.5 56.5T600-640Z"/></svg>`;
+	private static readonly ICON_AI = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M10 14.175L11 12l2.175-1L11 10l-1-2.175L9 10l-2.175 1L9 12l1 2.175ZM10 19l-2.5-5.5L2 11l5.5-2.5L10 3l2.5 5.5L18 11l-5.5 2.5L10 19Zm8 2l-1.25-2.75L14 17l2.75-1.25L18 13l1.25 2.75L22 17l-2.75 1.25L18 21Zm-8-10Z"/></svg>`;
 	private static readonly ICON_DUPLICATE = `<svg viewBox="0 -960 960 960" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M360-240q-33 0-56.5-23.5T280-320v-480q0-33 23.5-56.5T360-880h360q33 0 56.5 23.5T800-800v480q0 33-23.5 56.5T720-240H360Zm0-80h360v-480H360v480ZM200-80q-33 0-56.5-23.5T120-160v-560h80v560h440v80H200Zm160-240v-480 480Z"/></svg>`;
 	private static readonly ICON_DELETE = `<svg viewBox="0 -960 960 960" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M280-120q-33 0-56.5-23.5T200-200v-520h-40v-80h200v-40h240v40h200v80h-40v520q0 33-23.5 56.5T680-120H280Zm400-600H280v520h400v-520ZM360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM280-720v520-520Z"/></svg>`;
 

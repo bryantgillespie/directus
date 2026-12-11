@@ -94,6 +94,7 @@ export async function apply({
 				onSelect: (data) => directusFrame.send('selectRow', data),
 				onRemove: (data) => directusFrame.send('removeRow', data),
 				onDuplicate: (data) => directusFrame.send('duplicateRow', data),
+				onAddToContext: (data) => directusFrame.send('rowToContext', data),
 				onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
 				onPaletteDrop: (data) => directusFrame.send('paletteDrop', data),
 			});
