@@ -1225,11 +1225,11 @@ function useVersionSelection() {
 	inset-block-start: 0;
 	inset-inline-start: 0;
 	z-index: 1000;
-	padding: 6px 10px;
+	padding: 0.375rem 0.625rem;
 	border-radius: var(--theme--border-radius);
 	background-color: #172940;
 	color: #fff;
-	font-size: 12px;
+	font-size: 0.75rem;
 	font-weight: 600;
 	white-space: nowrap;
 	pointer-events: none;
@@ -1240,8 +1240,8 @@ function useVersionSelection() {
 	display: flex;
 	flex-direction: column;
 	flex-shrink: 0;
-	gap: 4px;
-	padding: 8px 6px;
+	gap: 0.25rem;
+	padding: 0.5rem 0.375rem;
 	background-color: var(--theme--sidebar--background);
 	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
 }
@@ -1250,8 +1250,8 @@ function useVersionSelection() {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	inline-size: 36px;
-	block-size: 36px;
+	inline-size: 2.25rem;
+	block-size: 2.25rem;
 	border-radius: var(--theme--border-radius);
 	color: var(--theme--foreground-subdued);
 	cursor: pointer;
@@ -1280,9 +1280,9 @@ function useVersionSelection() {
 .left-resize {
 	position: absolute;
 	inset-block: 0;
-	inset-inline-end: -4px;
+	inset-inline-end: -0.25rem;
 	z-index: 8;
-	inline-size: 8px;
+	inline-size: 0.5rem;
 	cursor: col-resize;
 	touch-action: none;
 
@@ -1290,7 +1290,7 @@ function useVersionSelection() {
 		content: '';
 		position: absolute;
 		inset-block: 0;
-		inset-inline-start: calc(4px - var(--drag-handle-width) / 2);
+		inset-inline-start: calc(0.25rem - var(--drag-handle-width) / 2);
 		inline-size: var(--drag-handle-width);
 		background: var(--theme--primary);
 		opacity: 0;
@@ -1305,7 +1305,7 @@ function useVersionSelection() {
 }
 
 .panel-title {
-	padding: 12px var(--sidebar-section-content-padding);
+	padding: 0.75rem var(--sidebar-section-content-padding);
 	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
 	font-weight: 600;
 }

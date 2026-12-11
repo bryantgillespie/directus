@@ -814,6 +814,17 @@ async function collectRelatedActions(
 			}
 		}
 
+		// Anything but an allowed collection name would skip the check below and break the stored draft
+		if (relationType === 'a2o' && related != null) {
+			const allowed = relation.meta?.one_allowed_collections ?? [];
+
+			if (typeof related !== 'string' || !allowed.includes(related)) {
+				throw new InvalidPayloadError({
+					reason: `"${relation.meta!.one_collection_field}" in "${collection}" must be one of the allowed collections`,
+				});
+			}
+		}
+
 		if (typeof related !== 'string' || !(related in schema.collections)) continue;
 
 		// Removing a row from a one-to-many only unlinks it unless the relation deletes deselected rows

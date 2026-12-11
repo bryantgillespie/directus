@@ -193,6 +193,20 @@ describe('block clicks while disabled', () => {
 		expect(click()).toBe(true);
 		expect(selections()).toBe(1);
 	});
+
+	it('a nested disable() leaves blocks paused until the outer one is restored', async () => {
+		clickLinkInRow();
+		await apply({ directusUrl: 'https://directus.example.com' });
+
+		const outer = disable();
+		const inner = disable();
+
+		inner.enable();
+		expect(click()).toBe(false);
+
+		outer.enable();
+		expect(click()).toBe(true);
+	});
 });
 
 describe('disable()', () => {

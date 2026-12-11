@@ -119,15 +119,19 @@ export async function apply({
 let startBlockInteraction: (() => void) | null = null;
 let interactionSuspended = false;
 
-/** While disabled, clicks reach the site again: links navigate and nothing gets selected or edited */
+/**
+ * While disabled, clicks reach the site again: links navigate and nothing gets selected or edited.
+ * Returns whether this call suspended it, so a nested disable() doesn't resume it early.
+ */
 function suspendBlockInteraction() {
-	if (interactionSuspended || !startBlockInteraction) return;
+	if (interactionSuspended || !startBlockInteraction) return false;
 	interactionSuspended = true;
 
 	InlineEditor.commit();
 	InlineEditor.stop();
 	BlockOverlay.stop();
 	ListStore.offRowClick();
+	return true;
 }
 
 function resumeBlockInteraction() {
@@ -219,12 +223,12 @@ export function remove(): void {
 
 export function disable(): { enable(): void } {
 	const items = EditableStore.disableItems();
-	suspendBlockInteraction();
+	const suspended = suspendBlockInteraction();
 
 	return {
 		enable() {
 			EditableStore.enableItems(items);
-			resumeBlockInteraction();
+			if (suspended) resumeBlockInteraction();
 		},
 	};
 }

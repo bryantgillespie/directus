@@ -71,6 +71,6 @@ const childLists = computed(() => {
 .block-outline {
 	display: flex;
 	flex-direction: column;
-	gap: 12px;
+	gap: 0.75rem;
 }
 </style>

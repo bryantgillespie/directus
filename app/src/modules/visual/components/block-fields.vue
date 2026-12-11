@@ -310,14 +310,14 @@ async function onSave() {
 }
 
 .panel-header {
-	padding: 12px var(--sidebar-section-content-padding, 16px);
+	padding: 0.75rem var(--sidebar-section-content-padding, 1rem);
 	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
 }
 
 .breadcrumb {
 	display: flex;
 	align-items: center;
-	gap: 6px;
+	gap: 0.375rem;
 	min-inline-size: 0;
 	color: var(--theme--foreground-subdued);
 
@@ -348,14 +348,14 @@ async function onSave() {
 .form {
 	flex: 1;
 	overflow-y: auto;
-	padding: 16px var(--sidebar-section-content-padding, 16px) 32px;
+	padding: 1rem var(--sidebar-section-content-padding, 1rem) 2rem;
 }
 
 .footer {
 	display: flex;
 	justify-content: flex-end;
-	gap: 8px;
-	padding: 12px var(--sidebar-section-content-padding, 16px);
+	gap: 0.5rem;
+	padding: 0.75rem var(--sidebar-section-content-padding, 1rem);
 	border-block-start: var(--theme--border-width) solid var(--theme--border-color-subdued);
 }
 </style>

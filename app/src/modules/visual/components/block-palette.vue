@@ -188,25 +188,25 @@ function toItems(list: ListData, owner: string | null, near: boolean): PaletteIt
 
 <style scoped lang="scss">
 .hint {
-	margin-block-end: 16px;
+	margin-block-end: 1rem;
 	color: var(--theme--foreground-subdued);
-	font-size: 13px;
+	font-size: 0.8125rem;
 }
 
 .group + .group {
-	margin-block-start: 20px;
+	margin-block-start: 1.25rem;
 }
 
 .group-header {
 	display: flex;
 	flex-direction: column;
-	gap: 2px;
-	margin-block-end: 8px;
+	gap: 0.125rem;
+	margin-block-end: 0.5rem;
 }
 
 .group-label {
 	color: var(--theme--foreground-subdued);
-	font-size: 12px;
+	font-size: 0.75rem;
 	font-weight: 600;
 	letter-spacing: 0.05em;
 	text-transform: uppercase;
@@ -214,19 +214,19 @@ function toItems(list: ListData, owner: string | null, near: boolean): PaletteIt
 
 .group-after {
 	color: var(--theme--foreground-subdued);
-	font-size: 12px;
+	font-size: 0.75rem;
 }
 
 .grid {
 	display: grid;
-	gap: 6px;
+	gap: 0.375rem;
 }
 
 .block {
 	display: flex;
 	align-items: center;
-	gap: 8px;
-	padding: 8px 10px;
+	gap: 0.5rem;
+	padding: 0.5rem 0.625rem;
 	border: var(--theme--border-width) solid var(--theme--border-color-subdued);
 	border-radius: var(--theme--border-radius);
 	background-color: var(--theme--background);
@@ -247,7 +247,7 @@ function toItems(list: ListData, owner: string | null, near: boolean): PaletteIt
 
 	.owner {
 		color: var(--theme--foreground-subdued);
-		font-size: 12px;
+		font-size: 0.75rem;
 		white-space: nowrap;
 
 		&.near {

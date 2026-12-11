@@ -814,6 +814,22 @@ describe('Integration Tests', () => {
 				expect(ItemsService.prototype.updateOne).not.toHaveBeenCalled();
 			});
 
+			test.each([['block_authors'], 7, '', 'articles_with_json'])(
+				'refuses a many-to-any change whose collection is %j',
+				async (collection) => {
+					vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
+						collection: 'articles_with_json',
+						item: 1,
+						delta: null,
+					});
+
+					const change = { slots: { create: [], update: [{ id: 5, collection, item: { id: 7 } }], delete: [] } };
+
+					await expect(serviceAsUser.save(1, change)).rejects.toThrow(/must be one of the allowed collections/);
+					expect(ItemsService.prototype.updateOne).not.toHaveBeenCalled();
+				},
+			);
+
 			test('refuses changes nested deeper than the permission check follows', async () => {
 				vi.spyOn(ItemsService.prototype, 'readOne').mockResolvedValue({
 					collection: 'articles_with_json',

@@ -160,9 +160,9 @@ function isSelected(row: string) {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	padding-block: 4px;
+	padding-block: 0.25rem;
 	color: var(--theme--foreground-subdued);
-	font-size: 12px;
+	font-size: 0.75rem;
 	font-weight: 600;
 	text-transform: uppercase;
 	letter-spacing: 0.05em;
@@ -171,7 +171,7 @@ function isSelected(row: string) {
 .add-button,
 .row-action {
 	display: inline-flex;
-	padding: 2px;
+	padding: 0.125rem;
 	border-radius: var(--theme--border-radius);
 	color: var(--theme--foreground-subdued);
 	cursor: pointer;
@@ -190,8 +190,8 @@ function isSelected(row: string) {
 .row {
 	display: flex;
 	align-items: center;
-	gap: 6px;
-	padding: 4px 6px;
+	gap: 0.375rem;
+	padding: 0.25rem 0.375rem;
 	border-radius: var(--theme--border-radius);
 	cursor: pointer;
 
@@ -228,8 +228,8 @@ function isSelected(row: string) {
 }
 
 .children {
-	margin-inline-start: 12px;
-	padding-inline-start: 8px;
+	margin-inline-start: 0.75rem;
+	padding-inline-start: 0.5rem;
 	border-inline-start: var(--theme--border-width) solid var(--theme--border-color-subdued);
 }
 </style>
