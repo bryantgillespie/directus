@@ -33,6 +33,10 @@ const LABEL_FIELDS = ['title', 'name', 'headline', 'label'];
 
 const AUTO_FIELD_SPECIALS = ['date-created', 'user-created', 'date-updated', 'user-updated'];
 
+/** Field keys that hold settings, not copy, e.g. button_url, buttonUrl, icon, slug */
+const NOT_COPY_FIELD =
+	/(?:^|_)(?:url|href|link|slug|email|icon|colou?r|anchor)$|[a-z](?:Url|Href|Link|Slug|Email|Icon|Colou?r|Anchor)$/;
+
 /** How many levels of child rows a duplicate copies, e.g. a pricing block (1) and its cards (2) */
 const DUPLICATE_DEPTH = 2;
 
@@ -754,6 +758,8 @@ export function useBlockLists({
 			if (field.schema?.default_value != null || field.meta?.hidden || field.meta?.readonly) continue;
 			// Placeholder text would fail these on the second block of the same type
 			if (field.schema?.is_unique || field.meta?.validation) continue;
+			// Settings rather than copy; "Button URL" as a link would publish as a broken one
+			if (NOT_COPY_FIELD.test(field.field)) continue;
 
 			const text = field.meta?.options?.placeholder || field.name;
 
