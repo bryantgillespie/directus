@@ -23,7 +23,7 @@ describe('options compat', () => {
 	test('keeps all legacy option keys', () => {
 		const { standard, advanced } = resolveOptions({ tinymceOverrides: { font_size_formats: '8pt' } });
 
-		expect(fieldKeys(standard)).toEqual(['toolbar', 'font', 'folder', 'imageToken']);
+		expect(fieldKeys(standard)).toEqual(['toolbar', 'font', 'folder', 'imageToken', 'linkCollections']);
 
 		expect(fieldKeys(advanced)).toEqual([
 			'softLength',

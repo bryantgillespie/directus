@@ -194,6 +194,41 @@ test('unlink removes the link mark from the link under the cursor', () => {
 	expect(html).toContain('hello');
 });
 
+describe('linked item', () => {
+	test('saving a picked item stores its collection and key on the link', () => {
+		const { editor, linkSelection, openLinkDrawer, saveLink } = setup('<p>see pricing</p>');
+
+		editor.value.commands.setTextSelection({ from: 5, to: 12 });
+		openLinkDrawer();
+		linkSelection.value.url = '/pricing';
+		linkSelection.value.item = { collection: 'pages', key: '42' };
+		saveLink();
+
+		const link = editor.value.view.dom.querySelector('a')!;
+		expect(link.getAttribute('href')).toBe('/pricing');
+		expect(link.dataset).toMatchObject({ linkCollection: 'pages', linkItem: '42' });
+	});
+
+	test('opening a linked-item link prefills the item, and switching to a typed address drops it but keeps other data', () => {
+		const { editor, linkSelection, openLinkDrawer, saveLink } = setup(
+			'<p><a href="/pricing" data-track="cta" data-link-collection="pages" data-link-item="42">pricing</a></p>',
+		);
+
+		editor.value.commands.setTextSelection(3);
+		openLinkDrawer();
+
+		expect(linkSelection.value.item).toEqual({ collection: 'pages', key: '42' });
+
+		linkSelection.value.item = null;
+		linkSelection.value.url = 'https://directus.io';
+		saveLink();
+
+		const link = editor.value.view.dom.querySelector('a')!;
+		expect(link.getAttribute('href')).toBe('https://directus.io');
+		expect({ ...link.dataset }).toEqual({ track: 'cta' });
+	});
+});
+
 describe('image link', () => {
 	const IMAGE = '<img src="/assets/abc" alt="a">';
 	const LINKED_IMAGE = `<a href="https://directus.io" target="_blank" rel="noopener noreferrer nofollow">${IMAGE}</a>`;

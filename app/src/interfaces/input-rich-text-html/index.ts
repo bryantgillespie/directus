@@ -315,6 +315,38 @@ export default defineInterface({
 					interface: 'input',
 				},
 			},
+			{
+				field: 'linkCollections',
+				name: '$t:interfaces.input-rich-text-html.link_collections',
+				type: 'json',
+				meta: {
+					width: 'full',
+					interface: 'list',
+					note: '$t:interfaces.input-rich-text-html.link_collections_note',
+					options: {
+						template: '{{ collection }}',
+						fields: [
+							{
+								field: 'collection',
+								name: '$t:collection',
+								type: 'string',
+								meta: { width: 'half', interface: 'system-collection' },
+							},
+							{
+								field: 'url',
+								name: '$t:url',
+								type: 'string',
+								meta: {
+									width: 'half',
+									interface: 'input',
+									options: { placeholder: '{{permalink}}', font: 'monospace' },
+									note: '$t:interfaces.input-rich-text-html.link_collections_url_note',
+								},
+							},
+						],
+					},
+				},
+			},
 		],
 		advanced: [
 			{

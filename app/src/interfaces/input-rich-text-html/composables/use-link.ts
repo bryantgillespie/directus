@@ -7,12 +7,22 @@ import { hasBlockedScheme } from '../extensions/link-scheme';
 /** Why the editor would strip the url: a script scheme, or a scheme that is not a Tiptap default nor in `linkProtocols`. */
 export type LinkUrlError = 'blocked' | 'not_allowed';
 
+/** The item a link points to, kept on the `<a>` so the site can rebuild its address if the item's address changes. */
+export type LinkedItem = { collection: string; key: string };
+
 export type LinkSelection = {
 	url: string | null;
 	displayText: string | null;
 	title: string | null;
 	newTab: boolean;
+	item?: LinkedItem | null;
 };
+
+/** A collection whose items links can point to, and the address pattern for an item, like `{{permalink}}`. */
+export type LinkCollection = { collection: string; url: string };
+
+export const LINK_COLLECTION_ATTRIBUTE = 'data-link-collection';
+export const LINK_ITEM_ATTRIBUTE = 'data-link-item';
 
 type UsableLink = {
 	linkDrawerOpen: Ref<boolean>;
@@ -28,7 +38,26 @@ type UsableLink = {
 	unlink: () => void;
 };
 
-const defaultLinkSelection = (): LinkSelection => ({ url: null, displayText: null, title: null, newTab: true });
+const defaultLinkSelection = (): LinkSelection => ({
+	url: null,
+	displayText: null,
+	title: null,
+	newTab: true,
+	item: null,
+});
+
+function linkedItemOf(data: Record<string, string> | null | undefined): LinkedItem | null {
+	const collection = data?.[LINK_COLLECTION_ATTRIBUTE];
+	const key = data?.[LINK_ITEM_ATTRIBUTE];
+	return collection && key ? { collection, key } : null;
+}
+
+// the link's other data-* attributes stay as they were
+function withLinkedItem(data: Record<string, string> | null, item: LinkedItem | null): Record<string, string> | null {
+	const { [LINK_COLLECTION_ATTRIBUTE]: _collection, [LINK_ITEM_ATTRIBUTE]: _item, ...rest } = data ?? {};
+	const next = item ? { ...rest, [LINK_COLLECTION_ATTRIBUTE]: item.collection, [LINK_ITEM_ATTRIBUTE]: item.key } : rest;
+	return Object.keys(next).length > 0 ? next : null;
+}
 
 /** A text link (Link mark) or a linked image (node attribute) is under the selection. */
 export function isAnyLinkActive(editor: Editor): boolean {
@@ -53,6 +82,8 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 	const originalText = ref('');
 	// the link's rel when the drawer opened, so saveLink can preserve author tokens (nofollow, etc.)
 	const originalRel = ref('');
+	// the link's data-* attributes when the drawer opened, so saveLink keeps the ones it does not own
+	const originalData = ref<Record<string, string> | null>(null);
 
 	const linkUrlError = computed<LinkUrlError | null>(() => {
 		const { url } = linkSelection.value;
@@ -93,6 +124,7 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 				displayText: null,
 				title: attrs.title ?? null,
 				newTab: isEditingLink.value ? attrs.target === '_blank' : true,
+				item: null,
 			};
 
 			return;
@@ -105,12 +137,14 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 			const text = linkText();
 			originalText.value = text;
 			originalRel.value = attrs.rel ?? '';
+			originalData.value = attrs.dataAttributes ?? null;
 
 			linkSelection.value = {
 				url: attrs.href ?? null,
 				displayText: text || null,
 				title: attrs.title ?? null,
 				newTab: attrs.target === '_blank',
+				item: linkedItemOf(attrs.dataAttributes),
 			};
 
 			return;
@@ -119,6 +153,7 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 		const selectedText = selectionText();
 		originalText.value = selectedText;
 		originalRel.value = '';
+		originalData.value = null;
 		linkSelection.value = defaultLinkSelection();
 
 		if (isUrl(selectedText)) {
@@ -134,13 +169,14 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 		targetsImage.value = false;
 		originalText.value = '';
 		originalRel.value = '';
+		originalData.value = null;
 		linkDrawerOpen.value = false;
 	}
 
 	function saveLink() {
 		if (!isLinkSaveable.value) return;
 
-		const { url, displayText, title, newTab } = linkSelection.value;
+		const { url, displayText, title, newTab, item } = linkSelection.value;
 		const href = url!;
 		const text = displayText || href;
 		const rel = buildRel(newTab);
@@ -157,14 +193,16 @@ export function useLink(editor: Ref<Editor>, linkProtocols: string[] = []): Usab
 			return;
 		}
 
+		// only text links carry the linked item: a linked image renders its data-* attributes on the <img>
+		const textAttrs = { ...attrs, dataAttributes: withLinkedItem(originalData.value, item ?? null) };
 		const chain = editor.value.chain().focus();
 		if (isEditingLink.value) chain.extendMarkRange('link');
 
 		// unchanged display text: re-mark the existing range (preserves nested formatting); changed: replace it
 		if (text === originalText.value && originalText.value !== '') {
-			chain.setLink(attrs).run();
+			chain.setLink(textAttrs).run();
 		} else {
-			chain.insertContent({ type: 'text', text, marks: [{ type: 'link', attrs }] }).run();
+			chain.insertContent({ type: 'text', text, marks: [{ type: 'link', attrs: textAttrs }] }).run();
 		}
 
 		closeLinkDrawer();

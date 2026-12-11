@@ -6,7 +6,7 @@ import { onKeyStroke } from '@vueuse/core';
 import { computed, nextTick, provide, ref, type Ref, toRefs, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useImage } from './composables/use-image';
-import { useLink } from './composables/use-link';
+import { type LinkCollection, useLink } from './composables/use-link';
 import { useMedia } from './composables/use-media';
 import { useNormalizationWarning } from './composables/use-normalization-warning';
 import { usePasteWarning } from './composables/use-paste-warning';
@@ -52,6 +52,8 @@ const props = withDefaults(
 		extensionOptions?: StoredExtensionOptions;
 		/** Extra URL schemes links may use (e.g. `myapp`), on top of Tiptap's defaults. */
 		linkProtocols?: string[] | null;
+		/** Collections whose items links can point to, picked in the link drawer */
+		linkCollections?: LinkCollection[] | null;
 		/** Keep every `style` attribute and `<style>` tag instead of only the styles the toolbar models. */
 		keepInlineStyles?: boolean;
 		/** Keep `<b>` and `<i>` from the source instead of rewriting them to `<strong>` and `<em>`. */
@@ -492,6 +494,7 @@ onKeyStroke('Escape', () => {
 			:editing="isEditingLink"
 			:targets-image="targetsImage"
 			:url-error="linkUrlError"
+			:link-collections
 			:saveable="isLinkSaveable"
 			@save="saveLink"
 			@unlink="unlink"

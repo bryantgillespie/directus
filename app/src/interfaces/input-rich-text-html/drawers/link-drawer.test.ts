@@ -1,5 +1,6 @@
+import { createTestingPinia } from '@pinia/testing';
 import { mount } from '@vue/test-utils';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { createI18n } from 'vue-i18n';
 import type { LinkUrlError } from '../composables/use-link';
 import LinkDrawer from './link-drawer.vue';
@@ -10,14 +11,14 @@ function mountDrawer(targetsImage: boolean, urlError: LinkUrlError | null = null
 	return mount(LinkDrawer, {
 		props: {
 			modelValue: true,
-			linkSelection: { url: null, displayText: null, title: null, newTab: true },
+			linkSelection: { url: null, displayText: null, title: null, newTab: true, item: null },
 			editing: false,
 			saveable: false,
 			targetsImage,
 			urlError,
 		},
 		global: {
-			plugins: [i18n],
+			plugins: [i18n, createTestingPinia({ createSpy: vi.fn })],
 			directives: { tooltip: {} },
 			stubs: {
 				VDrawer: { template: '<div><slot /></div>' },

@@ -3075,6 +3075,12 @@ interfaces:
     keep_legacy_attributes_note:
       Keep presentational attributes such as `frameborder` and `allow` on `<iframe>`, and `border`, `cellpadding`,
       `cellspacing`, `align`, `valign` and `bgcolor` on tables, rows and cells.
+    link_collections: Linkable Collections
+    link_collections_note: Collections whose items a link can point to, picked from a list instead of typing an address.
+    link_collections_url_note: The item's address, built from its fields, like `/blog/{{slug}}`.
+    link_to: Link To
+    linked_item: Item
+    linked_item_url: Pick an item...
     link_protocols: Allowed Link Protocols
     link_protocols_note:
       Extra URL schemes that links may use, such as `myapp` for `myapp://` deep links. Standard schemes such as `http`,
