@@ -148,9 +148,29 @@ async function setup(lists: ListData[], { versioned = true } = {}) {
 	return blocks;
 }
 
-function savedGroup() {
-	const save = saves.find(({ url }) => url === '/versions/v1/save');
+function savedGroup(index = 0) {
+	const save = saves.filter(({ url }) => url === '/versions/v1/save')[index];
 	return save?.payload['blocks'].update[0].item.button_group;
+}
+
+/** A button group the Content item page made in the draft: no ids on the group or its buttons */
+function draftWithUnnamedGroup() {
+	return {
+		blocks: {
+			create: [],
+			update: [
+				{
+					id: 'J',
+					collection: 'block_hero',
+					item: {
+						id: 'H',
+						button_group: { buttons: { create: [{ label: 'FromContent', sort: 1 }], update: [], delete: [] } },
+					},
+				},
+			],
+			delete: [],
+		},
+	};
 }
 
 describe('lists behind a to-one link', () => {
@@ -252,6 +272,106 @@ describe('lists behind a to-one link', () => {
 			id: expect.any(String),
 			buttons: { create: [{ id: expect.any(String), label: 'A' }], update: [], delete: [] },
 		});
+	});
+
+	it('gives a new group an id when an unsaved one comes back from the drawer with its id unset', async () => {
+		const blocks = await setup([pageList, buttonsList()]);
+
+		await blocks.updateRow(blocks.lists.value[0]!, 'J', {
+			button_group: { id: undefined, buttons: { create: [{ id: null, label: 'A' }], update: [], delete: [] } },
+		});
+
+		expect(savedGroup().id).toEqual(expect.any(String));
+		expect(savedGroup().buttons.create[0].id).toEqual(expect.any(String));
+	});
+
+	it('names a group the draft made without an id, then adds to it', async () => {
+		db['block_hero/H'] = { id: 'H', button_group: null };
+		delta = draftWithUnnamedGroup();
+
+		const blocks = await setup([pageList, buttonsList({ rows: [] })]);
+
+		await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'Second' }, 1);
+
+		const named = savedGroup(0);
+		expect(named).toEqual({ id: expect.any(String), ...delta.blocks.update[0]!.item.button_group });
+		expect(savedGroup(1).id).toBe(named.id);
+		expect(savedGroup(1).buttons.create).toEqual([expect.objectContaining({ label: 'Second' })]);
+	});
+
+	describe('with integer keys on the group', () => {
+		beforeEach(() => {
+			vi.mocked(useFieldsStore().getPrimaryKeyFieldForCollection).mockImplementation(
+				(collection) =>
+					({ collection, field: 'id', type: collection === 'block_button_group' ? 'integer' : 'uuid' }) as any,
+			);
+		});
+
+		it("refuses to create a group the draft couldn't name again, and says why", async () => {
+			db['block_hero/H'] = { id: 'H', button_group: null };
+			const blocks = await setup([pageList, buttonsList({ rows: [] })]);
+
+			await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'First' }, 0);
+
+			expect(saves).toEqual([]);
+			expect(blocks.linkWithoutId.value).toBe(1);
+		});
+
+		it('refuses to add to a group the draft made without an id', async () => {
+			db['block_hero/H'] = { id: 'H', button_group: null };
+			delta = draftWithUnnamedGroup();
+			const blocks = await setup([pageList, buttonsList({ rows: [] })]);
+
+			await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'Second' }, 1);
+
+			expect(saves).toEqual([]);
+			expect(blocks.linkWithoutId.value).toBe(1);
+		});
+	});
+
+	it('gives a duplicated block its own copy of the group and its buttons', async () => {
+		const fields: Record<string, string[]> = {
+			block_hero: ['id', 'headline', 'button_group'],
+			block_button_group: ['id', 'buttons'],
+			block_button: ['id', 'sort', 'label', 'button_group'],
+		};
+
+		vi.mocked(useFieldsStore().getFieldsForCollection).mockImplementation((collection) =>
+			(fields[collection] ?? []).map(
+				(field) => ({ collection, field, type: 'string', schema: { is_primary_key: field === 'id' } }) as any,
+			),
+		);
+
+		db['pages/P'] = {
+			id: 'P',
+			blocks: [
+				{
+					id: 'J',
+					sort: 1,
+					collection: 'block_hero',
+					item: {
+						id: 'H',
+						headline: 'Hi',
+						button_group: { id: 'G', buttons: [{ id: 'b1', sort: 1, label: 'Go', button_group: 'G' }] },
+					},
+				},
+			],
+		};
+
+		const blocks = await setup([pageList, buttonsList()]);
+
+		await blocks.duplicate(blocks.lists.value[0]!, 'J');
+
+		const save = saves.find(({ url }) => url === '/versions/v1/save')!;
+		const copy = save.payload['blocks'].create[0].item;
+
+		expect(copy.headline).toBe('Hi');
+		expect(copy.button_group.id).toEqual(expect.any(String));
+		expect(copy.button_group.id).not.toBe('G');
+
+		expect(copy.button_group.buttons.create).toEqual([{ id: expect.any(String), sort: 1, label: 'Go' }]);
+
+		expect(copy.button_group.buttons.create[0].id).not.toBe('b1');
 	});
 
 	it("isn't on the page until the row it hangs off is known", async () => {

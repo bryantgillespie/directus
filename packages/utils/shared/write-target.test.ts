@@ -429,7 +429,7 @@ describe('lists behind a link', () => {
 					oneAllowedCollections: ['block_hero'],
 				}),
 				relation('block_hero', 'button_group', 'block_button_group'),
-				relation('block_button', 'button_group', 'block_button_group', { oneField: 'buttons' }),
+				relation('block_button', 'button_group', 'block_button_group', { oneField: 'buttons', sortField: 'sort' }),
 				...extra,
 			],
 			['block_button_group', 'block_button', 'directus_users'],
@@ -502,7 +502,7 @@ describe('lists behind a link', () => {
 	test("doesn't walk into linked system items, like a block's author", async () => {
 		const schema = linkedSchema([
 			relation('block_hero', 'author', 'directus_users'),
-			relation('block_button', 'owner', 'directus_users', { oneField: 'buttons' }),
+			relation('block_button', 'owner', 'directus_users', { oneField: 'buttons', sortField: 'sort' }),
 		]);
 
 		const result = await resolveWriteTarget({
@@ -528,6 +528,55 @@ describe('lists behind a link', () => {
 
 		const { path } = result as Extract<WriteTarget, { kind: 'parent-version' }>;
 		expect(path.map((hop) => hop.collection)).toEqual(['block_hero', 'block_button_group', 'block_button']);
+	});
+
+	test("doesn't walk into a linked item whose list isn't the page's, like an author's articles", async () => {
+		const schema = createSchema(
+			[
+				relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
+				relation('pages_blocks', 'item', null, {
+					oneCollectionField: 'collection',
+					oneAllowedCollections: ['block_hero'],
+				}),
+				relation('block_hero', 'author', 'authors'),
+				relation('articles', 'author', 'authors', { oneField: 'articles' }),
+			],
+			['authors'],
+		);
+
+		const result = await resolveWriteTarget({
+			schema,
+			target: { collection: 'articles', key: 99 },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(async () => ({
+				blocks: [{ id: 7, collection: 'block_hero', item: { id: 3, author: { id: 4, articles: [{ id: 99 }] } } }],
+			})),
+		});
+
+		expect(result.kind).toBe('refuse');
+	});
+
+	test("keeps a button's destination page in its own draft", async () => {
+		const schema = linkedSchema([relation('block_button', 'page', 'pages')]);
+
+		const result = await resolveWriteTarget({
+			schema,
+			target: { collection: 'pages', key: 'DESTINATION' },
+			hint: { page: { collection: 'pages', item: 'SOURCE', version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(async () => ({
+				blocks: [
+					{
+						id: 7,
+						collection: 'block_hero',
+						item: { id: 3, button_group: { id: 'g1', buttons: [{ id: 'b1', page: { id: 'DESTINATION' } }] } },
+					},
+				],
+			})),
+		});
+
+		expect(result).toEqual({ kind: 'item-version', collection: 'pages', key: 'DESTINATION', versionKey: 'draft' });
 	});
 });
 
@@ -811,6 +860,7 @@ function relation(
 		junctionField?: string | null;
 		oneCollectionField?: string | null;
 		oneAllowedCollections?: string[] | null;
+		sortField?: string | null;
 	} = {},
 ): Relation {
 	return {
@@ -828,7 +878,7 @@ function relation(
 			one_allowed_collections: options.oneAllowedCollections ?? null,
 			one_deselect_action: 'nullify',
 			junction_field: options.junctionField ?? null,
-			sort_field: null,
+			sort_field: options.sortField ?? null,
 		},
 	};
 }

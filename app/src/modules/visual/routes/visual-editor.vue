@@ -121,6 +121,10 @@ watch(blocks.refusedSaves, () =>
 	notificationsStore.add({ title: t('visual_editor_draft_gone_save'), icon: 'warning' }),
 );
 
+watch(blocks.linkWithoutId, () =>
+	notificationsStore.add({ title: t('visual_editor_link_without_id'), icon: 'warning' }),
+);
+
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
 const hasSidebar = computed(() => serverStore.info.ai_enabled || hasBlocks.value);
 

@@ -1215,6 +1215,9 @@ visual_editor_draft_gone:
   This draft was published or discarded, so unsaved changes to it were dropped. Pick a version to keep editing.
 visual_editor_draft_gone_save:
   This change wasn't saved because its draft was published or discarded. Pick a version to keep editing.
+visual_editor_link_without_id:
+  This change wasn't saved. The list belongs to an item that only gets an id when the page is published, so publish
+  the page first.
 visual_editor_inline_mismatch:
   The page shows this text differently than it's stored, so it can't be edited in place. Edit it in the side panel
   instead.

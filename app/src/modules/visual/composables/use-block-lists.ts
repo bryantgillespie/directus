@@ -62,6 +62,12 @@ class DraftGoneError extends Error {
 	}
 }
 
+/**
+ * A list behind a to-one link whose item the draft created without an id (integer keys), so a save
+ * can't name it again until it's published
+ */
+class LinkWithoutIdError extends Error {}
+
 /** Per list: its full row order on the draft, and which rows the draft created (with the block behind each) */
 export type DraftRows = Record<
 	string,
@@ -118,6 +124,8 @@ export function useBlockLists({
 	const draftGone = ref(0);
 	/** Counts later saves refused because their draft is gone, so each one tells the user it wasn't saved */
 	const refusedSaves = ref(0);
+	/** Counts saves refused because their list's linked item has no id until the page is published */
+	const linkWithoutId = ref(0);
 	/** The latest draft rows refresh, so one that resolves after a later one is dropped */
 	let draftRowsSeq = 0;
 	/** The latest label fetch of each row, so an older one resolving late can't overwrite a newer label */
@@ -145,6 +153,7 @@ export function useBlockLists({
 		draftRows,
 		draftGone,
 		refusedSaves,
+		linkWithoutId,
 		getRows,
 		getSchema,
 		getListLabel,
@@ -605,13 +614,14 @@ export function useBlockLists({
 	/**
 	 * The item a list behind a to-one link belongs to, e.g. the button group of a hero: the one the draft
 	 * links to, else the published one. Null when there's none yet; the first save creates it. `inDraft`
-	 * when the draft holds the item's changes, so it may not be published yet.
+	 * when the draft holds the item's changes, so it may not be published yet. `unnamed` is a linked item
+	 * the draft created without an id, e.g. from the item page; its rows are all in the draft.
 	 */
 	async function resolveLinked(
 		chain: ListData[],
 		index: number,
 		draft: Record<string, any> | null,
-	): Promise<{ item: PrimaryKey | null; inDraft: boolean }> {
+	): Promise<{ item: PrimaryKey | null; inDraft: boolean; unnamed?: Record<string, any> }> {
 		const list = chain[index]!;
 		const { collection, via } = linkOf(list)!;
 		const primaryKey = getPrimaryKey(list.collection);
@@ -621,8 +631,7 @@ export function useBlockLists({
 			const value = draftItem[via!];
 			if (!isPlainObject(value)) return { item: value ?? null, inDraft: false };
 
-			// Only an item the draft names can be added to again; integer keys only get theirs on publish
-			if (value[primaryKey] == null) throw new Error(`The draft's ${via} has no id yet`);
+			if (value[primaryKey] == null) return { item: null, inDraft: true, unnamed: value };
 			return { item: value[primaryKey], inDraft: true };
 		}
 
@@ -848,15 +857,15 @@ export function useBlockLists({
 		try {
 			// For O2M rows the copy gets its parent from the insert, so the old foreign key is dropped
 			const omit = schema.type === 'o2m' ? getForeignKeys(list) : [];
-			const children = getO2MFields(info.collection).map((field) => `${field}.*`);
+			const copyFields = getCopyFields(info.collection, DUPLICATE_DEPTH);
 
 			const fields =
 				schema.type === 'm2a'
 					? [
 							schema.collectionField!,
-							...['*', ...children].map((field) => `${schema.junctionField}:${info.collection}.${field}`),
+							...copyFields.map((field) => `${schema.junctionField}:${info.collection}.${field}`),
 						]
-					: ['*', ...children];
+					: copyFields;
 
 			const match = (await readRows(list, fields)).find((r) => String(r[schema.rowPrimaryKey]) === row);
 			const item = schema.type === 'm2a' ? match?.[schema.junctionField!] : match;
@@ -922,9 +931,52 @@ export function useBlockLists({
 			.map((field) => field.field);
 	}
 
-	/** Turns a read item into a create payload with new ids, copying its O2M children instead of moving them */
-	function toCreate(collection: string, item: Record<string, any>, depth: number, omit: string[] = []) {
+	/** What a duplicate reads: the item, its children down to `depth`, and the items it owns through a link */
+	function getCopyFields(collection: string, depth: number, path: string[] = []): string[] {
+		const fields = ['*'];
+
+		if (depth > 1) {
+			for (const field of getO2MFields(collection)) {
+				const child = getO2M(collection, field)!.collection;
+				fields.push(...getCopyFields(child, depth - 1, path).map((sub) => `${field}.${sub}`));
+			}
+		}
+
+		for (const [field, related] of getOwnedLinks(collection, path)) {
+			// A linked item and its list are part of the item, e.g. a hero's button group and its buttons
+			fields.push(...getCopyFields(related, depth + 1, [...path, collection]).map((sub) => `${field}.${sub}`));
+		}
+
+		return fields;
+	}
+
+	/**
+	 * To-one links to an item that only holds this item's list, like a hero's button group, as [field,
+	 * collection]. A copy gets its own. Links to things with a life of their own (a page, a user) don't count.
+	 */
+	function getOwnedLinks(collection: string, path: string[] = []) {
+		return relationsStore.relations.flatMap((relation): [string, string][] => {
+			const related = relation.related_collection;
+
+			if (relation.collection !== collection || !related || relation.meta?.one_field) return [];
+			if (related.startsWith('directus_') || related === collection || path.includes(related)) return [];
+			if (isVersioned(related) || collectionsStore.getCollection(related)?.meta?.singleton) return [];
+			if (getLinkField(collection, related) !== relation.field || !getListFields(related).length) return [];
+
+			return [[relation.field, related]];
+		});
+	}
+
+	/** Turns a read item into a create payload with new ids, copying its O2M children and owned links instead of sharing them */
+	function toCreate(
+		collection: string,
+		item: Record<string, any>,
+		depth: number,
+		omit: string[] = [],
+		path: string[] = [],
+	): Record<string, any> {
 		const copy: Record<string, any> = {};
+		const owned = new Map(getOwnedLinks(collection, path));
 
 		for (const field of fieldsStore.getFieldsForCollection(collection)) {
 			const value = item[field.field];
@@ -943,12 +995,19 @@ export function useBlockLists({
 					copy[field.field] = {
 						create: children
 							.filter(isPlainObject)
-							.map((child) => toCreate(o2m.collection, child, depth - 1, [o2m.field])),
+							.map((child) => toCreate(o2m.collection, child, depth - 1, [o2m.field], path)),
 						update: [],
 						delete: [],
 					};
 				}
 
+				continue;
+			}
+
+			const related = owned.get(field.field);
+
+			if (related && isPlainObject(value)) {
+				copy[field.field] = toCreate(related, value, depth + 1, [], [...path, collection]);
 				continue;
 			}
 
@@ -998,8 +1057,9 @@ export function useBlockLists({
 		return result;
 	}
 
+	/** An unsaved item edited again in a drawer comes back with its key set to undefined */
 	function withId(collection: string, values: Record<string, any>) {
-		return getPrimaryKey(collection) in values ? values : withNewId(collection, values);
+		return values[getPrimaryKey(collection)] != null ? values : withNewId(collection, values);
 	}
 
 	/** Fields holding lists of blocks, which the outline edits rather than the fields panel */
@@ -1063,7 +1123,8 @@ export function useBlockLists({
 			(error) => {
 				if (error instanceof DraftGoneError) {
 					if (!error.found) refusedSaves.value++;
-				} else unexpectedError(error);
+				} else if (error instanceof LinkWithoutIdError) linkWithoutId.value++;
+				else unexpectedError(error);
 				return false;
 			},
 		);
@@ -1107,10 +1168,16 @@ export function useBlockLists({
 	 * Nests a list's change up through its parent lists to the top-level item, and writes it there. A list
 	 * behind a to-one link goes through the block that links to it, creating the linked item (e.g. a
 	 * hero's button group) when there isn't one yet. Without a version, changes go straight to the item
-	 * that holds the list.
+	 * that holds the list. `named` replaces the last list's linked item whole, to give it an id.
 	 */
-	async function writeChange(list: ListData, chain: ListData[], key: string | null, change: RelationalChange) {
-		let payload: Record<string, any> = { [list.field]: change };
+	async function writeChange(
+		list: ListData,
+		chain: ListData[],
+		key: string | null,
+		change: RelationalChange | null,
+		named?: Record<string, any>,
+	) {
+		let payload: Record<string, any> = change ? { [list.field]: change } : {};
 		let index = chain.length - 1;
 		const draft = key ? await getDraft(chain[0]!, key) : null;
 
@@ -1124,8 +1191,21 @@ export function useBlockLists({
 			let item: Record<string, any>;
 
 			if (link.via) {
-				const { item: linked } = await resolveLinked(chain, index, draft);
+				const resolved = named ? null : await resolveLinked(chain, index, draft);
+				let linked = resolved?.item ?? null;
 				const owner = rowItemOf(target);
+				const isUuid = fieldsStore.getPrimaryKeyFieldForCollection(target.collection)?.type === 'uuid';
+
+				if (resolved?.unnamed) {
+					// Named first, in a save of its own: the draft replaces a linked item without an id whole
+					if (!isUuid) throw new LinkWithoutIdError();
+					const withKey = withNewId(target.collection, resolved.unnamed);
+					await writeChange(target, chain.slice(0, index + 1), key, null, withKey);
+					linked = withKey[getPrimaryKey(target.collection)];
+				}
+
+				// One the draft creates without an id couldn't be added to again before it's published
+				if (key && !named && linked == null && !isUuid) throw new LinkWithoutIdError();
 
 				if (!key && linked != null) {
 					await write(target.collection, linked, payload, null);
@@ -1134,10 +1214,13 @@ export function useBlockLists({
 
 				if (owner == null) throw new Error(`No ${link.collection} to link ${target.collection} to`);
 
-				const linkedItem =
-					linked == null
-						? withNewId(target.collection, payload)
-						: { [getPrimaryKey(target.collection)]: linked, ...payload };
+				let linkedItem: Record<string, any>;
+
+				if (named) linkedItem = named;
+				else if (linked == null) linkedItem = withNewId(target.collection, payload);
+				else linkedItem = { [getPrimaryKey(target.collection)]: linked, ...payload };
+
+				named = undefined;
 
 				if (!key) {
 					await write(link.collection, owner, { [link.via]: linkedItem }, null);

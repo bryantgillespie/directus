@@ -192,7 +192,7 @@ export async function resolveWriteTarget(input: {
 		return { kind: 'published', collection: input.target.collection, key: input.target.key };
 	}
 
-	const paths = findParentRelationPaths(input.schema, parent.collection, input.target.collection);
+	const paths = await findContentPaths(input, parent.collection);
 
 	if (paths.length === 0) {
 		return refuse(
@@ -332,9 +332,27 @@ async function nestsUnderParentDraft(
 ) {
 	if (!parent || isPublishedVersionKey(parent.versionKey)) return false;
 	if (parent.collection === input.target.collection && sameKey(parent.key, input.target.key)) return false;
-	if (findParentRelationPaths(input.schema, parent.collection, input.target.collection).length === 0) return false;
+	if ((await findContentPaths(input, parent.collection)).length === 0) return false;
 
 	return await input.collectionHasVersioning(parent.collection);
+}
+
+/**
+ * Paths that make the target part of the parent's content. A versioned item the content only links to,
+ * like a button's destination page, keeps its own drafts.
+ */
+async function findContentPaths(
+	input: {
+		schema: SchemaOverview;
+		target: { collection: string };
+		collectionHasVersioning: (collection: string) => boolean | Promise<boolean>;
+	},
+	parentCollection: string,
+) {
+	const paths = findParentRelationPaths(input.schema, parentCollection, input.target.collection);
+	if (!(await input.collectionHasVersioning(input.target.collection))) return paths;
+
+	return paths.filter((path) => path[path.length - 1]!.kind !== 'm2o');
 }
 
 /** The draft the editor has open for a page (or an attached element's parent), if any */
@@ -512,10 +530,15 @@ export function findParentRelationPaths(
 
 /**
  * Collections whose rows sit in a list the parent owns (O2M children and M2A blocks), plus items the
- * parent links to that hold a list of their own, like a hero's button group. Other links, such as a
- * block's author or image, aren't the page's content.
+ * parent links to that hold a sorted list of their own, like a hero's button group. Other links, such as
+ * a block's author (whose articles aren't the page's) or image, aren't the page's content.
  */
-function getOwnedChildCollections(schema: SchemaOverview, parentCollection: string, linked = true): string[] {
+function getOwnedChildCollections(
+	schema: SchemaOverview,
+	parentCollection: string,
+	linked = true,
+	sortedOnly = false,
+): string[] {
 	const children = new Set<string>();
 
 	if (linked) {
@@ -526,8 +549,9 @@ function getOwnedChildCollections(schema: SchemaOverview, parentCollection: stri
 				relation.collection === parentCollection &&
 				related &&
 				!related.startsWith('directus_') &&
+				!schema.collections[related]?.singleton &&
 				!relation.meta?.one_field &&
-				getOwnedChildCollections(schema, related, false).length > 0
+				getOwnedChildCollections(schema, related, false, true).length > 0
 			) {
 				children.add(related);
 			}
@@ -535,11 +559,16 @@ function getOwnedChildCollections(schema: SchemaOverview, parentCollection: stri
 	}
 
 	for (const relation of schema.relations) {
-		if (relation.related_collection === parentCollection && relation.meta?.one_field && !relation.meta.junction_field) {
+		if (
+			relation.related_collection === parentCollection &&
+			relation.meta?.one_field &&
+			!relation.meta.junction_field &&
+			(!sortedOnly || relation.meta.sort_field)
+		) {
 			children.add(relation.collection);
 		}
 
-		if (isParentJunctionRelation(relation, parentCollection)) {
+		if (isParentJunctionRelation(relation, parentCollection) && (!sortedOnly || relation.meta.sort_field)) {
 			const partner = schema.relations.find(
 				(candidate) => candidate.collection === relation.collection && candidate.field === relation.meta.junction_field,
 			);
