@@ -1030,10 +1030,10 @@ export function useBlockLists({
 
 	async function remove(list: ListData, row: string) {
 		// Only rows read from the page's list, not any id the site names
-		if (!rowInfo.value[rowKey(list, row)]) return;
+		if (!rowInfo.value[rowKey(list, row)]) return false;
 		if (selected.value?.key === list.key && selected.value.row === row) selected.value = null;
-		if (isJsonList(list)) await saveJson(list, { delete: [row] });
-		else await save(list, async () => ({ create: [], update: [], delete: [row] }));
+		if (isJsonList(list)) return saveJson(list, { delete: [row] });
+		return save(list, async () => ({ create: [], update: [], delete: [row] }));
 	}
 
 	async function insert(list: ListData, collection: string, edits: Record<string, any>, index: number) {
@@ -1042,13 +1042,13 @@ export function useBlockLists({
 
 		if (schema.type === 'json') {
 			const type = getJsonType(collection);
-			if (!type) return;
+			if (!type) return false;
 
 			const entry = { ...edits, id: edits['id'] ?? uuid(), ...(type.type ? { type: type.type } : {}) };
 			pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
 			const ok = await saveJson(list, { create: [{ ...entry, sort: index + 1 }] });
 			if (!ok) pendingSelect.value = null;
-			return;
+			return ok;
 		}
 
 		const item = getPrimaryKey(collection) in edits ? edits : withNewId(collection, edits);
@@ -1077,6 +1077,7 @@ export function useBlockLists({
 		});
 
 		if (!ok) pendingSelect.value = null;
+		return ok;
 	}
 
 	async function duplicate(list: ListData, row: string) {

@@ -101,9 +101,13 @@ ${UNTRUSTED_RULE}`,
 
 	if (page.version) {
 		lines.push(
-			`Updates through the items tool to this page or its blocks are saved to the "${escapeAngleBrackets(page.version)}" version automatically, so the published page doesn't change. Adding blocks to this page or deleting its blocks isn't supported yet; tell the user to do that in the editor. Reads through the items tool return published values.`,
+			`Updates through the items tool to this page or its blocks are saved to the "${escapeAngleBrackets(page.version)}" version automatically, so the published page doesn't change. Reads through the items tool return published values.`,
 		);
 	}
+
+	lines.push(
+		"To add, move, duplicate or remove this page's blocks (including lists inside a block, like its buttons), use the read-page-blocks and edit-page-blocks tools: they save like the editor's own controls and the site shows the change right away. Don't create or delete blocks through the items tool.",
+	);
 
 	if (!selected) {
 		lines.push('No block is selected. The form open in the side panel is the page itself.');

@@ -11,6 +11,7 @@ import type {
 import { computed, type Ref, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type EditingLayer from '@/modules/visual/components/editing-layer.vue';
+import { useBlockAiTools } from '@/modules/visual/composables/use-block-ai-tools';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { parseJsonFieldPath } from '@/modules/visual/utils/json-lists';
 import { previewableChanges } from '@/modules/visual/utils/preview-changes';
@@ -82,6 +83,8 @@ export function useSiteBlocks({
 			back: () => (parentList ? onSelectRow(parentList, list.parent!.row) : clearSelection()),
 		};
 	});
+
+	useBlockAiTools({ blocks, reorder });
 
 	const removing = ref<{ list: ListData; row: string } | null>(null);
 
@@ -207,6 +210,7 @@ export function useSiteBlocks({
 
 		// Puts the site back right away instead of waiting for its fallback timeout
 		if (!saved) editingLayer.value?.sendRowOrder({ key: list.key, rows: previous });
+		return saved;
 	}
 
 	function onSiteDuplicateRow({ key, row }: RowRef) {
