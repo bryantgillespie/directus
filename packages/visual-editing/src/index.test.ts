@@ -148,6 +148,53 @@ describe('remove()', () => {
 	});
 });
 
+describe('block clicks while disabled', () => {
+	function clickLinkInRow() {
+		document.body.innerHTML =
+			'<main data-directus-list="collection:pages;item:1;field:blocks"><section data-directus-row="row1"><a id="link" href="/pricing">Pricing</a></section></main>';
+	}
+
+	function click() {
+		const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+		document.getElementById('link')!.dispatchEvent(event);
+		return event.defaultPrevented;
+	}
+
+	function selections() {
+		const frame = vi.mocked(DirectusFrame).mock.instances[0] as unknown as { send: ReturnType<typeof vi.fn> };
+		return frame.send.mock.calls.filter(([action]) => action === 'selectRow').length;
+	}
+
+	it("the handle's disable() lets links work and selects nothing, enable() restores selection", async () => {
+		clickLinkInRow();
+		const handle = await apply({ directusUrl: 'https://directus.example.com' });
+
+		expect(click()).toBe(true);
+		expect(selections()).toBe(1);
+
+		handle?.disable();
+		expect(click()).toBe(false);
+		expect(selections()).toBe(1);
+
+		handle?.enable();
+		expect(click()).toBe(true);
+		expect(selections()).toBe(2);
+	});
+
+	it('the exported disable() does the same', async () => {
+		clickLinkInRow();
+		await apply({ directusUrl: 'https://directus.example.com' });
+
+		const { enable } = disable();
+		expect(click()).toBe(false);
+		expect(selections()).toBe(0);
+
+		enable();
+		expect(click()).toBe(true);
+		expect(selections()).toBe(1);
+	});
+});
+
 describe('disable()', () => {
 	it('hides all overlays and returns enable()', async () => {
 		createEditableElement();

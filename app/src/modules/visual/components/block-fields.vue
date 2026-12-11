@@ -53,6 +53,7 @@ const emit = defineEmits<{
 const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
 
+/** VForm reads every field of `collection` when given one, so a filtered list goes in its place */
 const fields = computed(() =>
 	hiddenFields.length
 		? fieldsStore.getFieldsForCollection(collection).filter((field) => !hiddenFields.includes(field.field))
@@ -260,7 +261,7 @@ async function onSave() {
 				v-else
 				:key="`${collection}:${primaryKey}`"
 				:model-value="edits"
-				:collection
+				:collection="fields ? undefined : collection"
 				:fields
 				:primary-key
 				:initial-values="item"

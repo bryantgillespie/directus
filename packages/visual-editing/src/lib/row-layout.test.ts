@@ -28,7 +28,6 @@ describe('getGaps / nearestGap', () => {
 		const grid = [rect(0, 0, 100, 100), rect(120, 0, 100, 100), rect(0, 120, 100, 100), rect(120, 120, 100, 100)];
 		const gaps = getGaps('x', grid);
 
-		// Both sides of the wrap get index 2
 		expect(gaps.filter((gap) => gap.index === 2)).toHaveLength(2);
 
 		// A pointer in the second lane, left edge, targets the start of that lane

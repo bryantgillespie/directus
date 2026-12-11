@@ -18,6 +18,13 @@ describe('matchDraftRows', () => {
 		expect(matchDraftRows([null, null, null], ['n1', 'n2'], created)).toBeNull();
 	});
 
+	it('refuses created rows rendered in another order than their collections', () => {
+		const types = { hero: { collection: 'block_hero', item: 'h1' }, cta: { collection: 'block_cta', item: 'c1' } };
+
+		expect(matchDraftRows([null, null], ['hero', 'cta'], types, ['block_cta', 'block_hero'])).toBeNull();
+		expect(matchDraftRows([null, null], ['hero', 'cta'], types, ['block_hero', 'block_cta'])).toEqual(['hero', 'cta']);
+	});
+
 	it('fails when a rendered row would be skipped', () => {
 		expect(matchDraftRows([null, 'a'], ['a', 'n1'], created)).toBeNull();
 	});

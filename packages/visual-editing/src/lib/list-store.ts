@@ -45,8 +45,7 @@ export class ListStore {
 	}
 
 	static removeItems() {
-		if (ListStore.clickListener) document.removeEventListener('click', ListStore.clickListener, true);
-		ListStore.clickListener = null;
+		ListStore.offRowClick();
 		ListStore.items = [];
 		ListStore.byElement = new WeakMap();
 		ListStore.lastSnapshot = '';
@@ -89,6 +88,11 @@ export class ListStore {
 	static rowFromTarget(target: Element): SelectRowData {
 		const hit = ListStore.rowElementFromTarget(target);
 		return hit ? { key: hit.list.key, row: EditableList.rowId(hit.row) } : null;
+	}
+
+	static offRowClick() {
+		if (ListStore.clickListener) document.removeEventListener('click', ListStore.clickListener, true);
+		ListStore.clickListener = null;
 	}
 
 	static onRowClick(callback: (data: NonNullable<SelectRowData>) => void) {

@@ -78,24 +78,29 @@ export async function apply({
 		PresenceOverlay.render();
 		sendLists();
 
-		BlockOverlay.start({
-			onMove: (data) => directusFrame.send('moveRow', data),
-			onSelect: (data) => directusFrame.send('selectRow', data),
-			onRemove: (data) => directusFrame.send('removeRow', data),
-			onDuplicate: (data) => directusFrame.send('duplicateRow', data),
-			onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
-			onPaletteDrop: (data) => directusFrame.send('paletteDrop', data),
-		});
+		startBlockInteraction = () => {
+			BlockOverlay.start({
+				onMove: (data) => directusFrame.send('moveRow', data),
+				onSelect: (data) => directusFrame.send('selectRow', data),
+				onRemove: (data) => directusFrame.send('removeRow', data),
+				onDuplicate: (data) => directusFrame.send('duplicateRow', data),
+				onPaletteTarget: (data) => directusFrame.send('paletteTarget', data),
+				onPaletteDrop: (data) => directusFrame.send('paletteDrop', data),
+			});
 
-		InlineEditor.start(
-			(data) => directusFrame.send('inlineEdit', data),
-			(data) => directusFrame.send('inlineInput', data),
-		);
+			InlineEditor.start(
+				(data) => directusFrame.send('inlineEdit', data),
+				(data) => directusFrame.send('inlineInput', data),
+			);
 
-		ListStore.onRowClick((data) => {
-			BlockOverlay.select(data, false);
-			directusFrame.send('selectRow', data);
-		});
+			ListStore.onRowClick((data) => {
+				BlockOverlay.select(data, false);
+				directusFrame.send('selectRow', data);
+			});
+		};
+
+		interactionSuspended = false;
+		startBlockInteraction();
 	}
 
 	DomObserver.start(() => {
@@ -110,13 +115,36 @@ export async function apply({
 	return pageWideHandle;
 }
 
+/** Starts block selection, dragging and inline editing; set once the editor confirms block editing */
+let startBlockInteraction: (() => void) | null = null;
+let interactionSuspended = false;
+
+/** While disabled, clicks reach the site again: links navigate and nothing gets selected or edited */
+function suspendBlockInteraction() {
+	if (interactionSuspended || !startBlockInteraction) return;
+	interactionSuspended = true;
+
+	InlineEditor.commit();
+	InlineEditor.stop();
+	BlockOverlay.stop();
+	ListStore.offRowClick();
+}
+
+function resumeBlockInteraction() {
+	if (!interactionSuspended) return;
+	interactionSuspended = false;
+	startBlockInteraction?.();
+}
+
 const pageWideHandle = {
 	remove,
 	enable() {
 		EditableStore.enableItems();
+		resumeBlockInteraction();
 	},
 	disable() {
 		EditableStore.disableItems();
+		suspendBlockInteraction();
 	},
 };
 
@@ -175,6 +203,8 @@ function sendLists() {
 }
 
 export function remove(): void {
+	startBlockInteraction = null;
+	interactionSuspended = false;
 	DomObserver.stop();
 	PageManager.stop();
 	InlineEditor.stop();
@@ -189,9 +219,12 @@ export function remove(): void {
 
 export function disable(): { enable(): void } {
 	const items = EditableStore.disableItems();
+	suspendBlockInteraction();
+
 	return {
 		enable() {
 			EditableStore.enableItems(items);
+			resumeBlockInteraction();
 		},
 	};
 }

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { defineComponent, ref } from 'vue';
 import BlockFields from './block-fields.vue';
 import { i18n } from '@/lang';
+import { useFieldsStore } from '@/stores/fields';
 
 vi.mock('@/composables/use-collab', () => ({
 	useCollab: () => ({
@@ -50,5 +51,37 @@ describe('block-fields', () => {
 		const form = wrapper.findComponent(VFormStub);
 		expect(form.props('initialValues')).toEqual({ id: 1, headline: 'Hello' });
 		expect(form.props('loading')).toBe(false);
+	});
+
+	it('leaves the lists the outline edits out of the form', async () => {
+		const pinia = createTestingPinia({ createSpy: vi.fn });
+
+		vi.mocked(useFieldsStore(pinia).getFieldsForCollection).mockReturnValue([
+			{ collection: 'block_card_group', field: 'headline' },
+			{ collection: 'block_card_group', field: 'cards' },
+		] as any);
+
+		const wrapper = mount(BlockFields, {
+			props: {
+				collection: 'block_card_group',
+				primaryKey: 1,
+				title: 'Cards',
+				saving: false,
+				hiddenFields: ['cards'],
+				read: vi.fn().mockResolvedValue({ id: 1 }),
+				save: vi.fn(),
+			},
+			global: {
+				plugins: [i18n, pinia],
+				stubs: { VForm: VFormStub, VIcon: true, VNotice: true, VButton: true, ComparisonModal: true, VDialog: true },
+			},
+		});
+
+		await flushPromises();
+
+		const form = wrapper.findComponent(VFormStub);
+		// Given a collection, VForm would show all of its fields
+		expect(form.props('collection')).toBeNull();
+		expect((form.props('fields') as { field: string }[]).map((field) => field.field)).toEqual(['headline']);
 	});
 });

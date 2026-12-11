@@ -180,7 +180,16 @@ export function matchDraftRows(
 
 function matchStretch(candidates: string[], created: Record<string, unknown>, collections: (string | null)[]) {
 	if (collections.length > candidates.length) return null;
-	if (collections.length === candidates.length) return candidates;
+
+	if (collections.length === candidates.length) {
+		// A marker whose collection is known must sit where a created row of that collection does
+		const fits = collections.every((collection, position) => {
+			const candidateCollection = (created[candidates[position]!] as { collection?: string } | undefined)?.collection;
+			return !collection || !candidateCollection || collection === candidateCollection;
+		});
+
+		return fits ? candidates : null;
+	}
 
 	// Some created rows are hidden: each marker takes the next candidate of its collection, which only holds up
 	// when every collection's markers and candidates line up one to one
