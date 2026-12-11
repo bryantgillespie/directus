@@ -17,7 +17,7 @@ import VMenu from '@/components/v-menu.vue';
 import VProgressCircular from '@/components/v-progress-circular.vue';
 import VSelect from '@/components/v-select/v-select.vue';
 import VTextOverflow from '@/components/v-text-overflow.vue';
-import EditingLayer from '@/modules/visual/components/editing-layer.vue';
+import SiteBlockLayer from '@/modules/visual/components/site-block-layer.vue';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { parseUrl } from '@/utils/parse-url';
@@ -46,6 +46,8 @@ const {
 	sidebarCollapsed = true,
 	sidebarDisabled = false,
 	devicePresets = false,
+	blocksCanUseDraft = false,
+	beforeBlockWrite,
 } = defineProps<{
 	url: string | string[];
 	invalidUrl?: boolean;
@@ -67,6 +69,10 @@ const {
 	sidebarDisabled?: boolean;
 	/** Mobile, tablet, and desktop buttons with an "Auto" zoom that fits the site to the available space */
 	devicePresets?: boolean;
+	/** Whether the previewed URL can show the draft, so block edits on the published page move to it */
+	blocksCanUseDraft?: boolean;
+	/** Runs before each block edit made on the site is saved, e.g. to save the item form's edits first */
+	beforeBlockWrite?: () => Promise<unknown>;
 }>();
 
 const emit = defineEmits<{
@@ -76,6 +82,8 @@ const emit = defineEmits<{
 	'exit-full-width': [];
 	'update:sidebarSize': [size: number];
 	'update:sidebarCollapsed': [collapsed: boolean];
+	/** A block edit made on the site was saved into the page's draft */
+	blocksSaved: [];
 }>();
 
 const { t } = useI18n();
@@ -638,14 +646,18 @@ function useUrls() {
 									@load="onIframeLoad"
 								/>
 								<slot name="overlay" :frame-el :frame-src :zoom />
-								<EditingLayer
+								<SiteBlockLayer
 									v-if="visualEditingEnabled && !overlayProvided"
 									:frame-el="frameEl"
 									:frame-src="frameSrc"
+									:zoom
 									:version="version"
 									:show-editable-elements="showEditableElements"
+									:can-use-draft="blocksCanUseDraft"
+									:before-write="beforeBlockWrite"
 									@saved="(data) => emit('saved', data)"
 									@switch-version="onSwitchVersion"
+									@blocks-saved="emit('blocksSaved')"
 								/>
 							</div>
 						</div>
@@ -672,14 +684,18 @@ function useUrls() {
 						@load="onIframeLoad"
 					/>
 					<slot name="overlay" :frame-el :frame-src :zoom />
-					<EditingLayer
+					<SiteBlockLayer
 						v-if="visualEditingEnabled && !overlayProvided"
 						:frame-el="frameEl"
 						:frame-src="frameSrc"
+						:zoom
 						:version="version"
 						:show-editable-elements="showEditableElements"
+						:can-use-draft="blocksCanUseDraft"
+						:before-write="beforeBlockWrite"
 						@saved="(data) => emit('saved', data)"
 						@switch-version="onSwitchVersion"
+						@blocks-saved="emit('blocksSaved')"
 					/>
 				</div>
 			</div>

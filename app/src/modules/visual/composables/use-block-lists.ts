@@ -96,12 +96,15 @@ export function useBlockLists({
 	canUseDraft,
 	switchToDraft,
 	onSaved,
+	beforeWrite,
 }: {
 	version: Ref<Pick<ContentVersion, 'key'> | null>;
 	/** Whether the page URL can show a draft; without it edits go live, as in the classic editor */
 	canUseDraft: Ref<boolean>;
 	switchToDraft: () => Promise<void>;
 	onSaved: (target: SaveTarget) => void;
+	/** Runs before each save, e.g. so a form's unsaved edits reach the draft first and aren't saved over */
+	beforeWrite?: () => Promise<unknown>;
 }) {
 	const relationsStore = useRelationsStore();
 	const collectionsStore = useCollectionsStore();
@@ -1620,6 +1623,8 @@ export function useBlockLists({
 	 * draft created change its create entry), so saves by others in the meantime are kept.
 	 */
 	async function write(collection: string, item: PrimaryKey, payload: Record<string, any>, key: string | null) {
+		await beforeWrite?.();
+
 		if (!key) {
 			await api.patch(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, payload);
 			return;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useCollection } from '@directus/composables';
-import { toRefs } from 'vue';
+import { computed, toRefs } from 'vue';
 import { usePreviewUrl } from '@/composables/use-preview-url';
 import { useVersions } from '@/composables/use-versions';
 import { useVisualEditing } from '@/composables/use-visual-editing';
@@ -21,6 +21,11 @@ const { previewUrl } = usePreviewUrl(collectionInfo, primaryKey, currentVersion)
 
 const { visualEditingEnabled } = useVisualEditing({ previewUrl });
 
+/** Block edits made on the preview go to the draft, so they need a preview URL that can show it */
+const previewShowsDraft = computed(
+	() => !!collectionInfo.value?.meta?.versioning && !!collectionInfo.value?.meta?.preview_url?.includes('$version'),
+);
+
 function closePopup() {
 	window.close();
 }
@@ -37,7 +42,9 @@ function onSaved() {
 		:version="currentVersion"
 		in-popup
 		:can-enable-visual-editing="visualEditingEnabled"
+		:blocks-can-use-draft="previewShowsDraft"
 		@new-window="closePopup"
 		@saved="onSaved"
+		@blocks-saved="onSaved"
 	/>
 </template>

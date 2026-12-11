@@ -124,6 +124,7 @@ const {
 	createVersionsAllowed,
 	currentVersion,
 	versions,
+	getVersions,
 	addVersion,
 	updateVersion,
 	deleteVersion,
@@ -575,6 +576,30 @@ useEventListener('message', (event) => {
 		stageVisualElement(event.data.data.element);
 	}
 });
+
+/** Block edits made on the preview go to the draft, so they need a preview URL that can show it */
+const previewShowsDraft = computed(
+	() =>
+		!!collectionInfo.value?.meta?.versioning &&
+		readVersionsAllowed.value &&
+		!!collectionInfo.value?.meta?.preview_url?.includes('$version'),
+);
+
+/** The form's own edits reach the draft before a block edit made on the preview, which would save over them */
+async function saveEditsBeforeBlockWrite() {
+	if (currentVersion.value && hasEdits.value) await flushAutoSave();
+}
+
+/** Shows a block edit made on the preview in the form, from the draft it was saved to */
+async function onBlocksSaved() {
+	// The first one creates the draft, which the item page then has to load in place of its placeholder
+	if (!currentVersion.value || currentVersion.value.id === '+') {
+		await getVersions();
+		await nextTick();
+	}
+
+	await getItem({ silent: true });
+}
 
 async function refreshLivePreview() {
 	try {
@@ -1311,9 +1336,12 @@ function useAutoSwitchToDraft() {
 					:can-enable-visual-editing="visualEditingEnabled"
 					:show-open-in-visual-editor="visualModuleEnabled"
 					:is-full-width="livePreviewFullWidth"
+					:blocks-can-use-draft="previewShowsDraft"
+					:before-block-write="saveEditsBeforeBlockWrite"
 					@new-window="livePreviewMode = 'popup'"
 					@exit-full-width="livePreviewFullWidth = false"
 					@saved="refresh"
+					@blocks-saved="onBlocksSaved"
 				>
 					<template #display-options>
 						<VListItem clickable @click="livePreviewFullWidth = true">

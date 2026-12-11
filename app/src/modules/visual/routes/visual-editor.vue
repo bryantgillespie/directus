@@ -2,16 +2,7 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type {
-	InlineEditData,
-	ListCapabilitiesData,
-	ListData,
-	MoveRowData,
-	PaletteTargetData,
-	RowLabelsData,
-	RowRef,
-	SelectRowData,
-} from '@directus/visual-editing/types';
+import type { ListData, PaletteTargetData } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil, uniqBy } from 'lodash-es';
@@ -40,16 +31,14 @@ import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
+import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
-import { parseJsonFieldPath } from '@/modules/visual/utils/json-lists';
-import { previewableChanges } from '@/modules/visual/utils/preview-changes';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { useNotificationsStore } from '@/stores/notifications';
-import { usePermissionsStore } from '@/stores/permissions';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -73,7 +62,6 @@ const router = useRouter();
 const serverStore = useServerStore();
 const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
-const permissionsStore = usePermissionsStore();
 const notificationsStore = useNotificationsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
@@ -117,6 +105,35 @@ const blocks = useBlockLists({
 });
 
 provide(BLOCK_TYPE_INFO, blocks.getTypeInfo);
+
+const {
+	rootList,
+	selectedList,
+	blockTarget,
+	removing,
+	removeDialogActive,
+	removingLabel,
+	onSiteLists,
+	onSiteSelectRow,
+	onSelectRow,
+	onSiteMoveRow,
+	reorder,
+	onSiteDuplicateRow,
+	onSiteRemoveRow,
+	onRemoveRequest,
+	confirmRemove,
+	onSiteInlineEdit,
+	editInPanel,
+	onFieldsPreview: previewFields,
+	sendPreview,
+} = useSiteBlocks({
+	blocks,
+	editingLayer,
+	version: selectedVersion,
+	pageTitle: dynamicDisplay,
+	disabled: isMobile,
+	openRow: () => (sidebarCollapsed.value = false),
+});
 
 // Edits made against the draft that went away are dropped with the fields panel, which starts over
 watch(blocks.draftGone, () => notificationsStore.add({ title: t('visual_editor_draft_gone'), icon: 'warning' }));
@@ -184,13 +201,6 @@ function toggleLeftTab(tab: LeftTab) {
 	leftCollapsed.value = false;
 }
 
-const rootList = computed(() => blocks.lists.value.find((list) => !list.parent) ?? null);
-
-const selectedList = computed(() => {
-	const selected = blocks.selected.value;
-	return selected ? (blocks.lists.value.find((list) => list.key === selected.key) ?? null) : null;
-});
-
 // Joined first so the array only changes when the fields do, not on every lists message
 const pageListFieldsKey = computed(() => {
 	const root = rootList.value;
@@ -209,28 +219,8 @@ const fieldsTarget = computed(() => {
 	const selected = blocks.selected.value;
 	const list = selectedList.value;
 
-	if (selected && list) {
-		const info = blocks.rowInfo.value[`${list.key}:${selected.row}`];
-		if (!info) return null;
-
-		const parentList = list.parent && blocks.lists.value.find((candidate) => candidate.key === list.parent!.key);
-		const parentTitle = parentList ? blocks.rowInfo.value[`${parentList.key}:${list.parent!.row}`]?.label : null;
-		const json = blocks.getJsonType(info.collection);
-
-		return {
-			collection: info.collection,
-			primaryKey: info.item,
-			// A block inside a JSON field: its form comes from its type, and its changes show on the site by path
-			json: json ? { fields: json.fields, icon: json.icon, list } : null,
-			title: info.label,
-			parentTitle: parentTitle ?? dynamicDisplay.value ?? collectionsStore.getCollection(list.collection)?.name,
-			// Lists of blocks inside this one are edited in the outline
-			hiddenFields: blocks.getListFields(info.collection),
-			read: () => blocks.readRow(list, selected.row),
-			save: (edits: Record<string, any>) => blocks.updateRow(list, selected.row, edits),
-			back: () => (parentList ? onSelectRow(parentList, list.parent!.row) : clearSelection()),
-		};
-	}
+	// A selected block whose label hasn't loaded yet shows nothing, not the page
+	if (selected && list) return blockTarget.value;
 
 	const root = rootList.value;
 	if (!root) return null;
@@ -392,56 +382,12 @@ const headerStatuses = computed(() => {
 });
 
 /** A published save changes what a draft shows, since the draft is built on it. Not the other way round. */
+function onFieldsPreview(changes: Record<string, any>) {
+	if (fieldsTarget.value) previewFields(fieldsTarget.value, changes);
+}
+
 function onOtherPageSaved() {
 	if (otherPageRoom.value?.published) presence.onSaved();
-}
-
-function onFieldsPreview(changes: Record<string, any>) {
-	const target = fieldsTarget.value;
-	if (!target) return;
-
-	if (target.json) {
-		const { list, fields } = target.json;
-		const prefix = `${list.field}.${target.primaryKey}.`;
-
-		const shown = Object.entries(changes).filter(([key, value]) => {
-			const field = fields.find((candidate) => candidate.field === key);
-			const plain = value === null || ['string', 'number', 'boolean'].includes(typeof value);
-			return plain && field && !field.meta?.hidden;
-		});
-
-		editingLayer.value?.sendPreview({
-			collection: list.collection,
-			item: list.item,
-			changes: Object.fromEntries(shown.map(([key, value]) => [`${prefix}${key}`, value])),
-		});
-
-		return;
-	}
-
-	sendPreview({ collection: target.collection, item: target.primaryKey, changes });
-}
-
-/** Unsaved changes shown on the site, cut down to what it may see (see previewableChanges) */
-function sendPreview({
-	collection,
-	item,
-	changes,
-}: {
-	collection: string;
-	item: PrimaryKey;
-	changes: Record<string, any>;
-}) {
-	editingLayer.value?.sendPreview({
-		collection,
-		item,
-		changes: previewableChanges(changes, (field) => fieldsStore.getField(collection, field)),
-	});
-}
-
-function clearSelection() {
-	blocks.selected.value = null;
-	editingLayer.value?.sendSelectRow(null);
 }
 
 const creating = ref<{ list: ListData; collection: string; index: number } | null>(null);
@@ -584,235 +530,9 @@ function onCreated(edits: Record<string, any>) {
 	creating.value = null;
 }
 
-function onSiteLists(lists: ListData[]) {
-	blocks.siteLists.value = lists;
-
-	const pending = blocks.pendingSelect.value;
-	const pendingList = pending && lists.find((list) => list.key === pending.key);
-
-	if (pending && pendingList && pendingList.rows.length === pending.count) {
-		blocks.pendingSelect.value = null;
-		onSelectRow(pendingList, pendingList.rows[pending.index]!);
-		return;
-	}
-
-	// The site drops its row highlight when a re-render replaces the row element
-	const selected = blocks.selected.value;
-	const stillPresent = selected && lists.some((list) => list.key === selected.key && list.rows.includes(selected.row));
-	if (selected && !stillPresent) blocks.selected.value = null;
-	if (stillPresent) editingLayer.value?.sendSelectRow(selected);
-}
-
-function onSiteSelectRow(data: SelectRowData) {
-	blocks.selected.value = data;
-}
-
-// Unchanged ones aren't sent again (see the editing layer); a reloaded site gets them with its first lists
-watch([blocks.siteLists, blocks.rowInfo, isMobile, blocks.draftRows], ([, info]) => {
-	const labels: RowLabelsData = {};
-
-	for (const list of blocks.lists.value) {
-		labels[list.key] = Object.fromEntries(list.rows.map((row) => [row, info[`${list.key}:${row}`]?.label ?? '']));
-	}
-
-	editingLayer.value?.sendRowLabels(labels);
-	editingLayer.value?.sendListCapabilities(getListCapabilities());
-	editingLayer.value?.sendDraftRows(blocks.draftRows.value);
-});
-
-/**
- * What the user may do in each list; lists left out (unsupported ones) get no block controls on the site.
- * The mobile layout has no panels to edit a block in, so it gets none.
- */
-function getListCapabilities() {
-	const capabilities: ListCapabilitiesData = {};
-	if (isMobile.value) return capabilities;
-
-	for (const list of blocks.lists.value) {
-		// Lists the site reports outside the page get no block controls
-		if (!blocks.isOnPage(list)) continue;
-
-		const { rowCollection, type } = blocks.getSchema(list)!;
-
-		capabilities[list.key] = {
-			move: permissionsStore.hasPermission(rowCollection, 'update'),
-			duplicate: blocks.getCreatableCollections(list).length > 0,
-			// Removing a block from a JSON field is an update of the item holding it
-			remove: permissionsStore.hasPermission(rowCollection, type === 'json' ? 'update' : 'delete'),
-		};
-	}
-
-	return capabilities;
-}
-
-function onSiteMoveRow({ key, rows }: MoveRowData) {
-	const list = blocks.lists.value.find((candidate) => candidate.key === key);
-	if (!list) return;
-
-	// A move from a stale view of the list would drop or repeat rows, so the site is put back instead
-	const same = rows.length === list.rows.length && rows.every((row) => list.rows.includes(row));
-	if (same) reorder(list, rows);
-	else editingLayer.value?.sendRowOrder({ key: list.key, rows: [...list.rows] });
-}
-
 function onOutlineReorder(list: ListData, rows: string[]) {
 	editingLayer.value?.sendRowOrder({ key: list.key, rows });
 	reorder(list, rows);
-}
-
-async function reorder(list: ListData, rows: string[]) {
-	const previous = [...list.rows];
-	const saved = await blocks.reorder(list, rows);
-
-	// Puts the site back right away instead of waiting for its fallback timeout
-	if (!saved) editingLayer.value?.sendRowOrder({ key: list.key, rows: previous });
-}
-
-const removing = ref<{ list: ListData; row: string } | null>(null);
-
-const removeDialogActive = computed({
-	get: () => removing.value !== null,
-	set: (active) => {
-		if (!active) removing.value = null;
-	},
-});
-
-const removingLabel = computed(() => {
-	if (!removing.value) return null;
-	return blocks.rowInfo.value[`${removing.value.list.key}:${removing.value.row}`]?.label ?? null;
-});
-
-function onRemoveRequest(list: ListData, row: string) {
-	removing.value = { list, row };
-}
-
-function onSiteDuplicateRow({ key, row }: RowRef) {
-	const list = blocks.lists.value.find((candidate) => candidate.key === key);
-	if (list) blocks.duplicate(list, row);
-}
-
-/** Text edited in place on the site: saved through its block when it has one, so drafts nest correctly */
-function onSiteInlineEdit({ key, collection, item, field, value, previous }: InlineEditData) {
-	const refuse = () => {
-		editingLayer.value?.sendSaved({ key, collection, item, payload: {} });
-		return false;
-	};
-
-	// Saves go wherever the editor points when they run, so an edit made on one page or version isn't saved to
-	// another the editor switched to while the stored value was being read
-	const destination = () => `${rootList.value?.collection}:${rootList.value?.item}:${selectedVersion.value?.key}`;
-	const editedOn = destination();
-
-	// The site shows a rendered value. When it differs from what's stored (truncated, formatted, translated),
-	// saving the edited text would overwrite the real value.
-	const saveIfStored = (read: Promise<Record<string, any>>, save: () => Promise<unknown>) =>
-		read.then(
-			(stored) => {
-				if (destination() !== editedOn) return refuse();
-				// Site libraries from before `previous` leave it out
-				if (previous === undefined || String(stored[field] ?? '').trim() === previous.trim()) return save();
-				notificationsStore.add({ title: t('visual_editor_inline_mismatch'), icon: 'warning' });
-				return refuse();
-			},
-			(error) => {
-				unexpectedError(error);
-				return refuse();
-			},
-		);
-
-	// A field of a block inside a JSON field, named by its path from the page, e.g. `blocks.<id>.headline`
-	const path = parseJsonFieldPath(field);
-
-	const jsonList =
-		path &&
-		blocks.lists.value.find(
-			(list) =>
-				blocks.isJsonList(list) &&
-				list.collection === collection &&
-				String(list.item) === String(item) &&
-				list.field === path.list &&
-				list.rows.includes(path.row) &&
-				blocks.isOnPage(list),
-		);
-
-	if (path && jsonList) {
-		return saveIfStored(
-			blocks.readRow(jsonList, path.row).then((entry) => ({ [field]: entry[path.field] })),
-			() => blocks.updateRow(jsonList, path.row, { [path.field]: value }),
-		);
-	}
-
-	for (const list of blocks.lists.value) {
-		if (!blocks.isOnPage(list)) continue;
-
-		const row = list.rows.find((candidate) => {
-			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
-			return info?.collection === collection && String(info.item) === String(item);
-		});
-
-		if (row) return saveIfStored(blocks.readRow(list, row), () => blocks.updateRow(list, row, { [field]: value }));
-	}
-
-	// A block not found yet (labels still loading) would otherwise be written live, around the draft
-	if (blocks.isBlockCollection(collection)) return refuse();
-
-	// Only the page itself saves straight from the site; anything else it names is edited through its edit button
-	if (!blocks.isPageItem(collection, item)) {
-		notificationsStore.add({ title: t('visual_editor_inline_off_page'), icon: 'warning' });
-		return refuse();
-	}
-
-	const target = { key, collection, item };
-	return saveIfStored(blocks.readItem(target), () => blocks.updateItem(target, { [field]: value }));
-}
-
-/** A block's fields on a versioned page are edited in the panel, which reads and saves them through the draft */
-function editInPanel(collection: string, item: PrimaryKey, fields: string[] = []) {
-	// A block inside a JSON field is named by a path from the page, like `blocks.<id>.image`
-	const path = fields.length ? parseJsonFieldPath(fields[0]!) : null;
-
-	if (path) {
-		const list = blocks.lists.value.find(
-			(candidate) =>
-				blocks.isJsonList(candidate) &&
-				candidate.collection === collection &&
-				String(candidate.item) === String(item) &&
-				candidate.field === path.list &&
-				candidate.rows.includes(path.row),
-		);
-
-		if (list) {
-			onSelectRow(list, path.row);
-			sidebarCollapsed.value = false;
-			return true;
-		}
-	}
-
-	for (const list of blocks.lists.value) {
-		const row = list.rows.find((candidate) => {
-			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
-			return info?.collection === collection && String(info.item) === String(item);
-		});
-
-		if (!row || !blocks.savesToDraft(list)) continue;
-
-		onSelectRow(list, row);
-		sidebarCollapsed.value = false;
-		return true;
-	}
-
-	return false;
-}
-
-function onSiteRemoveRow({ key, row }: RowRef) {
-	const list = blocks.lists.value.find((candidate) => candidate.key === key);
-	if (list) onRemoveRequest(list, row);
-}
-
-function confirmRemove() {
-	if (!removing.value) return;
-	blocks.remove(removing.value.list, removing.value.row);
-	removing.value = null;
 }
 
 function onOutlineHover(list: ListData | null, row: string | null) {
@@ -834,11 +554,6 @@ function getPath(url: string) {
 	} catch {
 		return url;
 	}
-}
-
-function onSelectRow(list: ListData, row: string) {
-	blocks.selected.value = { key: list.key, row };
-	editingLayer.value?.sendSelectRow(blocks.selected.value);
 }
 
 function usePageInfo() {
