@@ -6,7 +6,7 @@ import type { Block } from './types';
  * a plain object stays, since that's a link to an item elsewhere, like `{ collection: 'testimonials', id }`.
  */
 export function copyBlock(block: Block): Block {
-	return { ...(renew(structuredClone(block), true) as Block), id: crypto.randomUUID() };
+	return { ...(renew(block, true) as Block), id: crypto.randomUUID() };
 }
 
 function renew(value: unknown, isEntry: boolean): unknown {

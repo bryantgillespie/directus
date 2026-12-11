@@ -3,6 +3,7 @@ import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed } from 'vue';
 import Draggable from 'vuedraggable';
 import type { RowInfo } from '../composables/use-block-lists';
+import { useBlockTypeInfo } from '../composables/use-block-type-info';
 import BlockOutlineList from './block-outline-list.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VListItemContent from '@/components/v-list-item-content.vue';
@@ -10,7 +11,6 @@ import VListItemIcon from '@/components/v-list-item-icon.vue';
 import VListItem from '@/components/v-list-item.vue';
 import VList from '@/components/v-list.vue';
 import VMenu from '@/components/v-menu.vue';
-import { useCollectionsStore } from '@/stores/collections';
 import { hideDragImage } from '@/utils/hide-drag-image';
 
 const { list, childLists, rowInfo, selected, disabled, getCreatableCollections, getListLabel, getRows } = defineProps<{
@@ -33,12 +33,13 @@ const emit = defineEmits<{
 	hover: [list: ListData | null, row: string | null];
 }>();
 
-const collectionsStore = useCollectionsStore();
+const getTypeInfo = useBlockTypeInfo();
 
 const allowedCollections = computed(() =>
-	getCreatableCollections(list)
-		.map((collection) => collectionsStore.getCollection(collection))
-		.filter((c) => !!c),
+	getCreatableCollections(list).flatMap((collection) => {
+		const info = getTypeInfo(collection);
+		return info ? [{ collection, ...info }] : [];
+	}),
 );
 
 function getRow(row: string) {
@@ -47,7 +48,7 @@ function getRow(row: string) {
 
 function getRowIcon(row: string) {
 	const info = getRow(row);
-	return (info && collectionsStore.getCollection(info.collection)?.meta?.icon) || 'label';
+	return (info && getTypeInfo(info.collection)?.icon) || 'label';
 }
 
 function getChildLists(row: string) {

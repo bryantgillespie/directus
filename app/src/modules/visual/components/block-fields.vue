@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { PrimaryKey } from '@directus/types';
+import type { Field, PrimaryKey } from '@directus/types';
 import { isEqual } from 'lodash-es';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import VButton from '@/components/v-button.vue';
@@ -26,6 +26,8 @@ const {
 	scope = null,
 	collab = true,
 	hiddenFields = [],
+	fieldDefinitions,
+	icon: iconName,
 	read,
 	save,
 } = defineProps<{
@@ -34,6 +36,9 @@ const {
 	title: string;
 	parentTitle?: string | null;
 	hiddenFields?: string[];
+	/** The form's fields when they aren't a collection's, like a block's inside a JSON field */
+	fieldDefinitions?: Field[];
+	icon?: string;
 	saving: boolean;
 	/** The last saved item; the form reloads only when it's this one */
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
@@ -54,11 +59,13 @@ const collectionsStore = useCollectionsStore();
 const fieldsStore = useFieldsStore();
 
 /** VForm reads every field of `collection` when given one, so a filtered list goes in its place */
-const fields = computed(() =>
-	hiddenFields.length
+const fields = computed(() => {
+	if (fieldDefinitions) return fieldDefinitions.filter((field) => !hiddenFields.includes(field.field));
+
+	return hiddenFields.length
 		? fieldsStore.getFieldsForCollection(collection).filter((field) => !hiddenFields.includes(field.field))
-		: undefined,
-);
+		: undefined;
+});
 
 const item = ref<Record<string, any> | null>(null);
 const edits = ref<Record<string, any>>({});
@@ -66,7 +73,7 @@ const loading = ref(false);
 /** The item couldn't be read, e.g. it was deleted or the user can't access it */
 const unavailable = ref(false);
 
-const icon = computed(() => collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
+const icon = computed(() => iconName ?? collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
 const hasEdits = computed(() => Object.keys(edits.value).length > 0);
 /** Fields this user changed, as opposed to others' typing synced in */
 const localFields = new Set<string>();

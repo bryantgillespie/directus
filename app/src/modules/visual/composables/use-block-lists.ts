@@ -1,12 +1,23 @@
 import { VERSION_KEY_DRAFT } from '@directus/constants';
-import type { ContentVersion, PrimaryKey } from '@directus/types';
-import { getEndpoint, getFieldsFromTemplate } from '@directus/utils';
+import formatTitle from '@directus/format-title';
+import type { ContentVersion, Field, PrimaryKey } from '@directus/types';
+import { applyJsonListChange, getEndpoint, getFieldsFromTemplate, type JsonListChange } from '@directus/utils';
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
-import { isPlainObject } from 'lodash-es';
+import { cloneDeep, isPlainObject } from 'lodash-es';
 import { v4 as uuid } from 'uuid';
 import { computed, type Ref, ref, watch } from 'vue';
 import api from '@/api';
+import { copyBlock } from '@/interfaces/block-builder/copy-block';
 import { assignSorts, insertPosition } from '@/modules/visual/utils/assign-sorts';
+import {
+	getJsonListDefinition,
+	getJsonListValue,
+	isJsonTypeKey,
+	type JsonEntryType,
+	nestJsonChange,
+	parseJsonFieldPath,
+	parseJsonListPath,
+} from '@/modules/visual/utils/json-lists';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { usePermissionsStore } from '@/stores/permissions';
@@ -16,7 +27,8 @@ import { renderPlainStringTemplate } from '@/utils/render-string-template';
 import { unexpectedError } from '@/utils/unexpected-error';
 
 export type ListSchema = {
-	type: 'm2a' | 'o2m';
+	/** `json` is a list inside a JSON field, like a block builder's blocks; its rows are entry ids */
+	type: 'm2a' | 'o2m' | 'json';
 	/** Collection the rows live in: the junction for M2A, the related collection for O2M */
 	rowCollection: string;
 	rowPrimaryKey: string;
@@ -136,6 +148,8 @@ export function useBlockLists({
 	/** The latest label fetch of each row, so an older one resolving late can't overwrite a newer label */
 	let rowInfoSeq = 0;
 	const rowInfoRequests = new Map<string, number>();
+	/** The values of JSON fields that hold lists, by `collection:item:field`, as the open version shows them */
+	const jsonValues = ref<Record<string, unknown>>({});
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
 
@@ -181,9 +195,174 @@ export function useBlockLists({
 		refreshAll,
 		isOnPage,
 		isPageItem,
+		getTypeInfo,
+		getJsonType,
+		getJsonField,
+		isJsonList,
 	};
 
-	function getSchema(list: Pick<ListData, 'collection' | 'field'>): ListSchema | null {
+	/** Whether a list sits in a JSON field (`blocks`, or a list inside one of its entries like `blocks.<id>.buttons`) */
+	function isJsonList(list: Pick<ListData, 'collection' | 'field'>) {
+		return fieldsStore.getField(list.collection, parseJsonListPath(list.field).root)?.type === 'json';
+	}
+
+	function jsonValueKey(collection: string, item: PrimaryKey, field: string) {
+		return `${collection}:${item}:${field}`;
+	}
+
+	function getJsonDefinition(list: Pick<ListData, 'collection' | 'item' | 'field'>) {
+		const { root } = parseJsonListPath(list.field);
+
+		return getJsonListDefinition(
+			list.collection,
+			list.field,
+			fieldsStore.getField(list.collection, root),
+			jsonValues.value[jsonValueKey(list.collection, list.item, root)],
+		);
+	}
+
+	/** The entries of a JSON list as last read */
+	function getJsonEntries(list: Pick<ListData, 'collection' | 'item' | 'field'>) {
+		const { root } = parseJsonListPath(list.field);
+		return getJsonListValue(jsonValues.value[jsonValueKey(list.collection, list.item, root)], list.field) ?? [];
+	}
+
+	/** A field of a JSON entry, by its path from the item like `blocks.<id>.headline`, once the value is read */
+	function getJsonField(collection: string, item: PrimaryKey | null, path: string): Field | null {
+		const parsed = parseJsonFieldPath(path);
+		if (item == null || !parsed || !isJsonList({ collection, field: parsed.list })) return null;
+
+		const list = { collection, item, field: parsed.list };
+		const entry = getJsonEntries(list).find((candidate) => String(candidate['id']) === parsed.row);
+		if (!entry) return null;
+
+		const type = getJsonDefinition(list)?.types.find(
+			(candidate) => candidate.type === null || candidate.type === entry['type'],
+		);
+
+		return type?.fields.find((field) => field.field === parsed.field) ?? null;
+	}
+
+	/** A JSON entry type by the key that stands in for its collection */
+	function getJsonType(key: string): JsonEntryType | null {
+		if (!isJsonTypeKey(key)) return null;
+
+		for (const list of lists.value) {
+			if (!isJsonList(list)) continue;
+			const type = getJsonDefinition(list)?.types.find((candidate) => candidate.key === key);
+			if (type) return type;
+		}
+
+		return null;
+	}
+
+	/** Name and icon of a block type, a collection or a JSON entry type */
+	function getTypeInfo(collection: string): { name: string; icon: string } | null {
+		const json = getJsonType(collection);
+		if (json) return { name: json.name, icon: json.icon };
+
+		const info = collectionsStore.getCollection(collection);
+		return info ? { name: info.name, icon: info.icon } : null;
+	}
+
+	/** Reads the JSON fields the site's lists are in, from the open version when there is one */
+	async function loadJsonValues() {
+		const targets = new Map<string, { collection: string; item: PrimaryKey; fields: Set<string> }>();
+
+		for (const list of lists.value) {
+			if (!isJsonList(list)) continue;
+			const target = `${list.collection}:${list.item}`;
+			if (!targets.has(target))
+				targets.set(target, { collection: list.collection, item: list.item, fields: new Set() });
+			targets.get(target)!.fields.add(parseJsonListPath(list.field).root);
+		}
+
+		const next: Record<string, unknown> = {};
+
+		await Promise.all(
+			[...targets.values()].map(async ({ collection, item, fields }) => {
+				try {
+					const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, {
+						params: { ...(await getReadVersion({ key: '', collection, item })), fields: [...fields] },
+					});
+
+					for (const field of fields) next[jsonValueKey(collection, item, field)] = response.data.data?.[field];
+				} catch {
+					// The lists stay unsupported until a read works
+				}
+			}),
+		);
+
+		if (JSON.stringify(next) !== JSON.stringify(jsonValues.value)) jsonValues.value = next;
+	}
+
+	/** Labels for JSON entries come from the value already read, so they need no request of their own */
+	function getJsonRowInfo() {
+		const result: Record<string, RowInfo> = {};
+
+		for (const list of supportedLists.value) {
+			if (!isJsonList(list)) continue;
+			const types = getJsonDefinition(list)?.types ?? [];
+
+			for (const entry of getJsonEntries(list)) {
+				const type = types.find((candidate) => candidate.type === null || candidate.type === entry['type']);
+				if (!type || entry['id'] == null) continue;
+
+				const rendered = type.template ? renderPlainStringTemplate(type.template, entry) : null;
+				const fallback = LABEL_FIELDS.map((field) => entry[field]).find((value) => typeof value === 'string' && value);
+
+				result[rowKey(list, String(entry['id']))] = {
+					collection: type.key,
+					item: String(entry['id']),
+					label: rendered || fallback || type.name,
+				};
+			}
+		}
+
+		return result;
+	}
+
+	/**
+	 * Saves a change to a JSON list. On a version the server applies it to the stored list entry by entry, so
+	 * others' changes to other entries stay; without one the item's current list is changed and written back.
+	 */
+	function saveJson(list: ListData, change: JsonListChange, saved?: () => void) {
+		const key = getWriteVersion(chainOf(list)[0]!.collection);
+		const page = rootKey(lists.value);
+		const payload = nestJsonChange(list.field, change);
+
+		if (!isOnPage(list)) return Promise.resolve(false);
+
+		return enqueue(async () => {
+			if (key) {
+				await write(list.collection, list.item, payload, key);
+			} else {
+				const [root, nested] = Object.entries(payload)[0]!;
+				const current = await readItem({ key: '', collection: list.collection, item: list.item });
+				await write(list.collection, list.item, { [root]: applyJsonListChange(current[root], nested) }, null);
+			}
+
+			await afterWrite(key, page);
+			onSaved(list);
+			await refreshDraft();
+			saved?.();
+		});
+	}
+
+	function getSchema(list: Pick<ListData, 'collection' | 'item' | 'field'>): ListSchema | null {
+		if (isJsonList(list)) {
+			const definition = getJsonDefinition(list);
+			if (!definition) return null;
+
+			return {
+				type: 'json',
+				rowCollection: list.collection,
+				rowPrimaryKey: 'id',
+				sortField: '',
+				allowedCollections: definition.types.map((type) => type.key),
+			};
+		}
+
 		const relations = relationsStore.getRelationsForField(list.collection, list.field);
 
 		const o2m = relations.find(
@@ -240,12 +419,20 @@ export function useBlockLists({
 		const schema = getSchema(list);
 		if (!schema) return [];
 		if (userStore.isAdmin) return schema.allowedCollections;
+		if (schema.type === 'json')
+			return permissionsStore.hasPermission(list.collection, 'update') ? schema.allowedCollections : [];
 		if (schema.type === 'm2a' && !permissionsStore.hasPermission(schema.rowCollection, 'create')) return [];
 
 		return schema.allowedCollections.filter((collection) => permissionsStore.hasPermission(collection, 'create'));
 	}
 
 	function getListLabel(list: ListData) {
+		if (isJsonList(list)) {
+			const { root, steps } = parseJsonListPath(list.field);
+			const last = steps[steps.length - 1]?.field;
+			return last ? formatTitle(last) : (fieldsStore.getField(list.collection, root)?.name ?? root);
+		}
+
 		return fieldsStore.getField(list.collection, list.field)?.name ?? list.field;
 	}
 
@@ -268,6 +455,7 @@ export function useBlockLists({
 	 */
 	async function refreshDraft(clearDrafts = true) {
 		if (clearDrafts) drafts.clear();
+		await loadJsonValues();
 		const placed = placement();
 		await fetchDraftRows();
 		await fetchRowInfo();
@@ -342,6 +530,8 @@ export function useBlockLists({
 
 		await Promise.all(
 			supportedLists.value.map(async (list) => {
+				// Entries in JSON keep their ids in drafts, so the site places them itself
+				if (isJsonList(list)) return;
 				const chain = chainOf(list);
 				const change = getDraftChange(await getDraft(chain[0]!), chain);
 				if (!change?.create.length) return;
@@ -380,6 +570,7 @@ export function useBlockLists({
 	 */
 	async function fetchRowInfo() {
 		const pending = supportedLists.value
+			.filter((list) => !isJsonList(list))
 			.map((list) => ({
 				list,
 				rows: getRows(list).filter((row) => !rowInfo.value[rowKey(list, row)] || staleRows.has(rowKey(list, row))),
@@ -398,7 +589,7 @@ export function useBlockLists({
 		// A draft may have been created since (e.g. by the classic edit popover), so misses are checked again
 		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
-		const fetched: Record<string, RowInfo> = {};
+		const fetched: Record<string, RowInfo> = getJsonRowInfo();
 
 		await Promise.all(
 			pending.map(async ({ list, rows }) => {
@@ -447,7 +638,7 @@ export function useBlockLists({
 			Object.entries({ ...rowInfo.value, ...fetched }).filter(([key]) => onPage.has(key)),
 		);
 
-		const changed = Object.keys(fetched).length > 0 || Object.keys(next).length !== Object.keys(rowInfo.value).length;
+		const changed = JSON.stringify(next) !== JSON.stringify(rowInfo.value);
 
 		if (changed) rowInfo.value = next;
 	}
@@ -494,6 +685,15 @@ export function useBlockLists({
 		if (!parentList || !parentSchema) return null;
 
 		const info = rowInfo.value[rowKey(parentList, list.parent.row)];
+
+		// A list inside a JSON entry belongs to the same item as the entry's list
+		if (parentSchema.type === 'json') {
+			return isJsonList(list) &&
+				list.collection === parentList.collection &&
+				String(list.item) === String(parentList.item)
+				? { parentList, collection: list.collection, via: null }
+				: null;
+		}
 
 		if (parentSchema.type === 'o2m') {
 			if (list.collection === parentSchema.rowCollection) {
@@ -727,6 +927,12 @@ export function useBlockLists({
 
 	/** Reads a block's own item for the fields panel, from the draft when there is one */
 	async function readRow(list: ListData, row: string) {
+		if (isJsonList(list)) {
+			const entry = getJsonEntries(list).find((candidate) => String(candidate['id']) === row);
+			if (!entry) throw Object.assign(new Error('Unknown row'), { response: { status: 404 } });
+			return cloneDeep(entry);
+		}
+
 		const schema = getSchema(list)!;
 		const info = rowInfo.value[rowKey(list, row)];
 		if (!info) throw Object.assign(new Error('Unknown row'), { response: { status: 404 } });
@@ -770,6 +976,12 @@ export function useBlockLists({
 		const schema = getSchema(list)!;
 		const previous = list.rows;
 		list.rows = rows;
+
+		if (schema.type === 'json') {
+			const ok = await saveJson(list, { update: rows.map((id, index) => ({ id, sort: index + 1 })) });
+			if (!ok && list.rows === rows) list.rows = previous;
+			return ok;
+		}
 
 		const ok = await save(list, async (context) => {
 			const slots = await withHiddenRows(list, rows, context);
@@ -817,12 +1029,24 @@ export function useBlockLists({
 		// Only rows read from the page's list, not any id the site names
 		if (!rowInfo.value[rowKey(list, row)]) return;
 		if (selected.value?.key === list.key && selected.value.row === row) selected.value = null;
-		await save(list, async () => ({ create: [], update: [], delete: [row] }));
+		if (isJsonList(list)) await saveJson(list, { delete: [row] });
+		else await save(list, async () => ({ create: [], update: [], delete: [row] }));
 	}
 
 	async function insert(list: ListData, collection: string, edits: Record<string, any>, index: number) {
 		const schema = getSchema(list)!;
 		const visible = [...list.rows];
+
+		if (schema.type === 'json') {
+			const type = getJsonType(collection);
+			if (!type) return;
+
+			const entry = { ...edits, id: edits['id'] ?? uuid(), ...(type.type ? { type: type.type } : {}) };
+			pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
+			const ok = await saveJson(list, { create: [{ ...entry, sort: index + 1 }] });
+			if (!ok) pendingSelect.value = null;
+			return;
+		}
 
 		const item = getPrimaryKey(collection) in edits ? edits : withNewId(collection, edits);
 
@@ -861,6 +1085,12 @@ export function useBlockLists({
 		duplicating.add(key);
 
 		try {
+			if (schema.type === 'json') {
+				const entry = getJsonEntries(list).find((candidate) => String(candidate['id']) === row);
+				if (entry) await insert(list, info.collection, copyBlock(entry as any), list.rows.indexOf(row) + 1);
+				return;
+			}
+
 			// For O2M rows the copy gets its parent from the insert, so the old foreign key is dropped
 			const omit = schema.type === 'o2m' ? getForeignKeys(list) : [];
 			const copyFields = getCopyFields(info.collection, DUPLICATE_DEPTH);
@@ -894,7 +1124,7 @@ export function useBlockLists({
 	function getStarterValues(collection: string) {
 		const values: Record<string, string> = {};
 
-		for (const field of fieldsStore.getFieldsForCollection(collection)) {
+		for (const field of getJsonType(collection)?.fields ?? fieldsStore.getFieldsForCollection(collection)) {
 			if (!['string', 'text'].includes(field.type) || field.schema?.is_primary_key) continue;
 			if (field.schema?.default_value != null || field.meta?.hidden || field.meta?.readonly) continue;
 			// Placeholder text would fail these on the second block of the same type
@@ -914,6 +1144,7 @@ export function useBlockLists({
 
 	/** Fields of a new row that the insert fills in: its link to the parent and its sort */
 	function getInsertFields(list: ListData) {
+		if (isJsonList(list)) return ['id', 'type'];
 		const schema = getSchema(list);
 		return schema ? [schema.sortField, ...getForeignKeys(list)] : [];
 	}
@@ -1114,6 +1345,9 @@ export function useBlockLists({
 
 	/** Fields holding lists of blocks, which the outline edits rather than the fields panel */
 	function getListFields(collection: string) {
+		const json = getJsonType(collection);
+		if (json) return json.fields.filter((field) => field.meta?.interface === 'list').map((field) => field.field);
+
 		return getO2MFields(collection).filter((field) => getO2M(collection, field)?.meta?.sort_field);
 	}
 
@@ -1121,6 +1355,11 @@ export function useBlockLists({
 		const schema = getSchema(list)!;
 		const info = rowInfo.value[rowKey(list, row)];
 		if (!info) return false;
+
+		if (schema.type === 'json') {
+			const { id: _id, type: _type, ...edits } = values;
+			return saveJson(list, { update: [{ id: row, ...edits }] }, () => markSaved(info.collection, row));
+		}
 
 		const edits = withNewIds(info.collection, values);
 
@@ -1334,6 +1573,9 @@ export function useBlockLists({
 			const info = rowInfo.value[rowKey(chain[index - 1]!, entry.parent!.row)];
 			const link = linkOf(entry);
 			if (!info || !link) return false;
+
+			// An entry of a JSON list is known by its id in the list's value, read from the API
+			if (isJsonList(entry)) return true;
 
 			// A linked item is found from the row's block when saving, never taken from the site
 			return link.via

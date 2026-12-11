@@ -2,9 +2,9 @@
 import type { ListData, SelectRowData } from '@directus/visual-editing/types';
 import { computed } from 'vue';
 import type { RowInfo } from '../composables/use-block-lists';
+import { useBlockTypeInfo } from '../composables/use-block-type-info';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VNotice from '@/components/v-notice.vue';
-import { useCollectionsStore } from '@/stores/collections';
 
 const { lists, selected, rowInfo, saving, getCreatableCollections, getListLabel } = defineProps<{
 	lists: ListData[];
@@ -63,7 +63,7 @@ function onClick(list: ListData, collection: string) {
 	emit('add', list, collection);
 }
 
-const collectionsStore = useCollectionsStore();
+const getTypeInfo = useBlockTypeInfo();
 
 /** `owner` is the block type it goes in, or null when the name already says it; `near` means it adds to the selection */
 type PaletteItem = {
@@ -96,7 +96,7 @@ const childItems = computed(() => {
 
 	for (const list of rankChildLists()) {
 		const owner = rowInfo[`${list.parent!.key}:${list.parent!.row}`];
-		const ownerName = owner ? (collectionsStore.getCollection(owner.collection)?.name ?? null) : null;
+		const ownerName = owner ? (getTypeInfo(owner.collection)?.name ?? null) : null;
 
 		for (const item of toItems(list, ownerName, isNear(list))) {
 			if (!byCollection.has(item.collection)) byCollection.set(item.collection, item);
@@ -120,7 +120,7 @@ function isNear(list: ListData) {
 
 function toItems(list: ListData, owner: string | null, near: boolean): PaletteItem[] {
 	return getCreatableCollections(list).flatMap((collection) => {
-		const info = collectionsStore.getCollection(collection);
+		const info = getTypeInfo(collection);
 		if (!info) return [];
 		return [{ collection, name: info.name, icon: info.icon, owner: owner === info.name ? null : owner, near, list }];
 	});

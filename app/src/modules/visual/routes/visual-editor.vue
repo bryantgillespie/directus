@@ -15,7 +15,7 @@ import type {
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil, uniqBy } from 'lodash-es';
-import { computed, type ComputedRef, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
+import { computed, type ComputedRef, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import AiConversation from '@/ai/components/ai-conversation.vue';
@@ -39,9 +39,11 @@ import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.v
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
+import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
+import { parseJsonFieldPath } from '@/modules/visual/utils/json-lists';
 import { previewableChanges } from '@/modules/visual/utils/preview-changes';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
@@ -113,6 +115,8 @@ const blocks = useBlockLists({
 	onSaved: (list) =>
 		editingLayer.value?.sendSaved({ key: list.key, collection: list.collection, item: list.item, payload: {} }),
 });
+
+provide(BLOCK_TYPE_INFO, blocks.getTypeInfo);
 
 // Edits made against the draft that went away are dropped with the fields panel, which starts over
 watch(blocks.draftGone, () => notificationsStore.add({ title: t('visual_editor_draft_gone'), icon: 'warning' }));
@@ -211,10 +215,13 @@ const fieldsTarget = computed(() => {
 
 		const parentList = list.parent && blocks.lists.value.find((candidate) => candidate.key === list.parent!.key);
 		const parentTitle = parentList ? blocks.rowInfo.value[`${parentList.key}:${list.parent!.row}`]?.label : null;
+		const json = blocks.getJsonType(info.collection);
 
 		return {
 			collection: info.collection,
 			primaryKey: info.item,
+			// A block inside a JSON field: its form comes from its type, and its changes show on the site by path
+			json: json ? { fields: json.fields, icon: json.icon, list } : null,
 			title: info.label,
 			parentTitle: parentTitle ?? dynamicDisplay.value ?? collectionsStore.getCollection(list.collection)?.name,
 			// Lists of blocks inside this one are edited in the outline
@@ -235,6 +242,7 @@ const fieldsTarget = computed(() => {
 		parentTitle: null,
 		// The outline already covers the page's block lists
 		hiddenFields: pageListFields.value,
+		json: null,
 		read: () => blocks.readItem(root),
 		save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
 		back: () => {},
@@ -392,6 +400,25 @@ function onFieldsPreview(changes: Record<string, any>) {
 	const target = fieldsTarget.value;
 	if (!target) return;
 
+	if (target.json) {
+		const { list, fields } = target.json;
+		const prefix = `${list.field}.${target.primaryKey}.`;
+
+		const shown = Object.entries(changes).filter(([key, value]) => {
+			const field = fields.find((candidate) => candidate.field === key);
+			const plain = value === null || ['string', 'number', 'boolean'].includes(typeof value);
+			return plain && field && !field.meta?.hidden;
+		});
+
+		editingLayer.value?.sendPreview({
+			collection: list.collection,
+			item: list.item,
+			changes: Object.fromEntries(shown.map(([key, value]) => [`${prefix}${key}`, value])),
+		});
+
+		return;
+	}
+
 	sendPreview({ collection: target.collection, item: target.primaryKey, changes });
 }
 
@@ -461,7 +488,7 @@ function onPaletteDragStart(collection: string, event: PointerEvent) {
 		.map((list) => list.key);
 
 	paletteTarget = null;
-	paletteDrag.value = { label: collectionsStore.getCollection(collection)?.name ?? collection, x: 0, y: 0 };
+	paletteDrag.value = { label: blocks.getTypeInfo(collection)?.name ?? collection, x: 0, y: 0 };
 
 	let latest: { x: number; y: number } | null = null;
 	let frame: number | null = null;
@@ -605,12 +632,13 @@ function getListCapabilities() {
 		// Lists the site reports outside the page get no block controls
 		if (!blocks.isOnPage(list)) continue;
 
-		const { rowCollection } = blocks.getSchema(list)!;
+		const { rowCollection, type } = blocks.getSchema(list)!;
 
 		capabilities[list.key] = {
 			move: permissionsStore.hasPermission(rowCollection, 'update'),
 			duplicate: blocks.getCreatableCollections(list).length > 0,
-			remove: permissionsStore.hasPermission(rowCollection, 'delete'),
+			// Removing a block from a JSON field is an update of the item holding it
+			remove: permissionsStore.hasPermission(rowCollection, type === 'json' ? 'update' : 'delete'),
 		};
 	}
 
@@ -692,6 +720,28 @@ function onSiteInlineEdit({ key, collection, item, field, value, previous }: Inl
 			},
 		);
 
+	// A field of a block inside a JSON field, named by its path from the page, e.g. `blocks.<id>.headline`
+	const path = parseJsonFieldPath(field);
+
+	const jsonList =
+		path &&
+		blocks.lists.value.find(
+			(list) =>
+				blocks.isJsonList(list) &&
+				list.collection === collection &&
+				String(list.item) === String(item) &&
+				list.field === path.list &&
+				list.rows.includes(path.row) &&
+				blocks.isOnPage(list),
+		);
+
+	if (path && jsonList) {
+		return saveIfStored(
+			blocks.readRow(jsonList, path.row).then((entry) => ({ [field]: entry[path.field] })),
+			() => blocks.updateRow(jsonList, path.row, { [path.field]: value }),
+		);
+	}
+
 	for (const list of blocks.lists.value) {
 		if (!blocks.isOnPage(list)) continue;
 
@@ -717,7 +767,27 @@ function onSiteInlineEdit({ key, collection, item, field, value, previous }: Inl
 }
 
 /** A block's fields on a versioned page are edited in the panel, which reads and saves them through the draft */
-function editInPanel(collection: string, item: PrimaryKey) {
+function editInPanel(collection: string, item: PrimaryKey, fields: string[] = []) {
+	// A block inside a JSON field is named by a path from the page, like `blocks.<id>.image`
+	const path = fields.length ? parseJsonFieldPath(fields[0]!) : null;
+
+	if (path) {
+		const list = blocks.lists.value.find(
+			(candidate) =>
+				blocks.isJsonList(candidate) &&
+				candidate.collection === collection &&
+				String(candidate.item) === String(item) &&
+				candidate.field === path.list &&
+				candidate.rows.includes(path.row),
+		);
+
+		if (list) {
+			onSelectRow(list, path.row);
+			sidebarCollapsed.value = false;
+			return true;
+		}
+	}
+
 	for (const list of blocks.lists.value) {
 		const row = list.rows.find((candidate) => {
 			const info = blocks.rowInfo.value[`${list.key}:${candidate}`];
@@ -1125,10 +1195,12 @@ function useVersionSelection() {
 						:title="fieldsTarget.title"
 						:parent-title="fieldsTarget.parentTitle"
 						:hidden-fields="fieldsTarget.hiddenFields"
+						:field-definitions="fieldsTarget.json?.fields"
+						:icon="fieldsTarget.json?.icon"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
 						:scope="blockScope"
-						:collab="!blockRoomsOff"
+						:collab="!blockRoomsOff && !fieldsTarget.json"
 						:read="fieldsTarget.read"
 						:save="fieldsTarget.save"
 						@preview="onFieldsPreview"
@@ -1147,6 +1219,7 @@ function useVersionSelection() {
 					:version="selectedVersion"
 					:is-block-collection="blocks.isBlockCollection"
 					:edit-in-panel="editInPanel"
+					:json-field="blocks.getJsonField"
 					:save-to-version="(collection, item, edits) => blocks.updateItem({ key: '', collection, item }, edits)"
 					@navigation="onNavigation"
 					@lists="onSiteLists"

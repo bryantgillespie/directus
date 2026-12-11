@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useCollection } from '@directus/composables';
 import { VERSION_KEY_DRAFT } from '@directus/constants';
-import type { ContentVersion, PrimaryKey } from '@directus/types';
+import type { ContentVersion, DeepPartial, Field, PrimaryKey } from '@directus/types';
 import { getEndpoint } from '@directus/utils';
 import { sameOrigin } from '@directus/utils/browser';
 import type {
@@ -27,7 +27,7 @@ import type {
 	VisualEditingTheme,
 } from '@directus/visual-editing/types';
 import { useEventListener } from '@vueuse/core';
-import { computed, nextTick, onUnmounted, ref, toRaw, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onUnmounted, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { NavigationData, ReceiveData } from '../types';
 import { useContextStaging } from '@/ai/composables/use-context-staging';
@@ -58,6 +58,7 @@ const {
 	isBlockCollection = () => false,
 	editInPanel = () => false,
 	saveToVersion,
+	jsonField = () => null,
 } = defineProps<{
 	frameSrc: string;
 	frameEl?: HTMLIFrameElement;
@@ -68,9 +69,11 @@ const {
 	/** Block items are saved into the page's version, so they stay editable on a draft without their own */
 	isBlockCollection?: (collection: string) => boolean;
 	/** Opens a block's fields in the editor's panel instead of the popover; returns whether it did */
-	editInPanel?: (collection: string, item: PrimaryKey) => boolean;
+	editInPanel?: (collection: string, item: PrimaryKey, fields?: string[]) => boolean;
 	/** Saves into a version by merging with what it holds, so a save here can't drop the editor's block changes */
 	saveToVersion?: (collection: string, item: PrimaryKey, edits: Record<string, any>) => Promise<boolean>;
+	/** A field inside a JSON value, named by its path like `blocks.<id>.headline`, or null while it can't be found */
+	jsonField?: (collection: string, item: PrimaryKey | null, path: string) => DeepPartial<Field> | null;
 }>();
 
 const emit = defineEmits<{
@@ -188,6 +191,7 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 			if (newPage) {
 				sentState.clear();
 				inlineFields.clear();
+				unresolvedJson.value = [];
 			}
 
 			sitePageLoad = pageLoad;
@@ -261,6 +265,16 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 	const sentState = new Map<SendAction, string>();
 	/** Fields marked inline-editable, by collection, item, and field */
 	const inlineFields = new Set<string>();
+	/** Fields in a JSON value the editor couldn't find yet, since the value loads after the site registers them */
+	const unresolvedJson = shallowRef<CheckFieldAccessData[]>([]);
+
+	watch(
+		() => unresolvedJson.value.some(({ collection, item, fields }) => !!jsonField(collection, item, fields[0]!)),
+		(found) => {
+			if (found) receiveCheckFieldAccess(unresolvedJson.value);
+		},
+	);
+
 	let sitePageLoad: string | null = null;
 	let siteLoading = false;
 
@@ -315,8 +329,17 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		// Pages repeat the same few fields hundreds of times, and each store lookup scans every field
 		const plainText = new Map<string, boolean>();
 
-		const inline = permitted.filter(({ collection, fields }) => {
+		const unresolved: CheckFieldAccessData[] = [];
+
+		const inline = permitted.filter((element) => {
+			const { collection, item, fields } = element;
 			if (fields.length !== 1) return false;
+
+			if (fields[0]!.includes('.')) {
+				const field = jsonField(collection, item, fields[0]!);
+				if (!field) unresolved.push(element);
+				return !!field && isPlainText(field);
+			}
 
 			const cacheKey = `${collection}:${fields[0]}`;
 			if (!plainText.has(cacheKey)) plainText.set(cacheKey, isPlainTextField(collection, fields[0]!));
@@ -324,6 +347,9 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		});
 
 		for (const { collection, item, fields } of inline) inlineFields.add(inlineFieldKey(collection, item, fields[0]!));
+
+		const checked = new Set(elements.map(({ key }) => key));
+		unresolvedJson.value = [...unresolvedJson.value.filter(({ key }) => !checked.has(key)), ...unresolved];
 
 		send(
 			'inlineElements',
@@ -343,8 +369,12 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 	/** Single text fields with a plain input can be edited in place on the site */
 	function isPlainTextField(collection: string, fieldKey: string) {
 		const field = fieldsStore.getField(collection, fieldKey);
-		if (!field || field.schema?.is_primary_key || field.meta?.readonly) return false;
-		if (!['string', 'text'].includes(field.type)) return false;
+		return !!field && isPlainText(field);
+	}
+
+	function isPlainText(field: DeepPartial<Field>) {
+		if (field.schema?.is_primary_key || field.meta?.readonly) return false;
+		if (!['string', 'text'].includes(field.type ?? '')) return false;
 
 		return [null, undefined, 'input', 'input-multiline'].includes(field.meta?.interface);
 	}
@@ -363,7 +393,8 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 		if (!permission || permission.access === 'none') return false;
 
 		if (fields.length && permission.fields && !permission.fields.includes('*')) {
-			if (!fields.some((field) => permission.fields!.includes(field))) return false;
+			// A path into a JSON value, like `blocks.<id>.headline`, is allowed by its field
+			if (!fields.some((field) => permission.fields!.includes(field.split('.')[0]!))) return false;
 		}
 
 		return true;
@@ -745,7 +776,11 @@ function useItemWithEdits() {
 
 	async function onClickEdit(data: unknown) {
 		const { editConfig } = (data ?? {}) as { editConfig?: EditConfig };
-		if (editConfig?.collection && editConfig.item != null && editInPanel(editConfig.collection, editConfig.item))
+		if (
+			editConfig?.collection &&
+			editConfig.item != null &&
+			editInPanel(editConfig.collection, editConfig.item, editConfig.fields ?? undefined)
+		)
 			return;
 
 		const success = setEditConfigData(data);
