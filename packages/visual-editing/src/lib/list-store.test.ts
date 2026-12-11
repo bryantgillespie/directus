@@ -57,3 +57,16 @@ describe('ListStore.rowElementFromTarget', () => {
 		expect(hit).toEqual({ list: page, row: document.getElementById('block') });
 	});
 });
+
+describe('ListStore.takeChangedSnapshot', () => {
+	it('sends unchanged lists again once the snapshot is forgotten, e.g. after the site navigates', () => {
+		setup();
+
+		expect(ListStore.takeChangedSnapshot()).toHaveLength(2);
+		expect(ListStore.takeChangedSnapshot()).toBeNull();
+
+		ListStore.forgetSnapshot();
+
+		expect(ListStore.takeChangedSnapshot()).toHaveLength(2);
+	});
+});

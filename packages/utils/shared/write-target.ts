@@ -477,7 +477,8 @@ export function findParentRelationCandidates(
 /**
  * Every chain of relations from a parent down to a target collection, up to a few levels deep, e.g.
  * pages → blocks (M2A) → block_columns (O2M) → block_cards (O2M). Levels in between go through lists the
- * parent owns (O2M and M2A); the last level may be any relation, as with a single level.
+ * parent owns (O2M and M2A), or a link to an item holding such a list (a hero's button group); the last
+ * level may be any relation, as with a single level.
  */
 export function findParentRelationPaths(
 	schema: SchemaOverview,
@@ -498,7 +499,7 @@ export function findParentRelationPaths(
 			if (seen.has(child) || child === targetCollection) continue;
 
 			for (const candidate of findParentRelationCandidates(schema, collection, child)) {
-				if (candidate.kind !== 'o2m' && candidate.kind !== 'm2a') continue;
+				if (candidate.kind === 'm2m') continue;
 				walk(child, [...trail, { ...candidate, collection: child }], new Set([...seen, child]));
 			}
 		}
@@ -509,9 +510,29 @@ export function findParentRelationPaths(
 	return paths;
 }
 
-/** Collections whose rows sit in a list the parent owns: O2M children and M2A blocks */
-function getOwnedChildCollections(schema: SchemaOverview, parentCollection: string): string[] {
+/**
+ * Collections whose rows sit in a list the parent owns (O2M children and M2A blocks), plus items the
+ * parent links to that hold a list of their own, like a hero's button group. Other links, such as a
+ * block's author or image, aren't the page's content.
+ */
+function getOwnedChildCollections(schema: SchemaOverview, parentCollection: string, linked = true): string[] {
 	const children = new Set<string>();
+
+	if (linked) {
+		for (const relation of schema.relations) {
+			const related = relation.related_collection;
+
+			if (
+				relation.collection === parentCollection &&
+				related &&
+				!related.startsWith('directus_') &&
+				!relation.meta?.one_field &&
+				getOwnedChildCollections(schema, related, false).length > 0
+			) {
+				children.add(related);
+			}
+		}
+	}
 
 	for (const relation of schema.relations) {
 		if (relation.related_collection === parentCollection && relation.meta?.one_field && !relation.meta.junction_field) {
@@ -571,6 +592,20 @@ function findTargetInPath(
 	if (rest.length === 0) {
 		const relation = findTargetInParentItem(candidate, node, targetCollection, targetKey);
 		return relation ? [[{ relation, collection: targetCollection, key: targetKey }]] : [];
+	}
+
+	// A link to a single item, like a hero's button group
+	if (candidate.kind === 'm2o') {
+		const child = node[candidate.parentField];
+		if (!isObject(child)) return [];
+
+		const key = child[candidate.childPkField];
+		if (key === null || key === undefined) return [];
+
+		return findTargetInPath(rest, child, targetCollection, targetKey).map((below) => [
+			{ relation: candidate, collection, key: key as PrimaryKey },
+			...below,
+		]);
 	}
 
 	const rows = node[candidate.parentField];

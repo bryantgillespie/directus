@@ -418,6 +418,119 @@ describe('nested blocks', () => {
 	});
 });
 
+describe('lists behind a link', () => {
+	// pages → blocks (M2A) → block_hero.button_group (M2O) → block_button_group.buttons (O2M) → block_button
+	const linkedSchema = (extra: Relation[] = []) =>
+		createSchema(
+			[
+				relation('pages_blocks', 'pages_id', 'pages', { oneField: 'blocks', junctionField: 'item' }),
+				relation('pages_blocks', 'item', null, {
+					oneCollectionField: 'collection',
+					oneAllowedCollections: ['block_hero'],
+				}),
+				relation('block_hero', 'button_group', 'block_button_group'),
+				relation('block_button', 'button_group', 'block_button_group', { oneField: 'buttons' }),
+				...extra,
+			],
+			['block_button_group', 'block_button', 'directus_users'],
+		);
+
+	const parentItem = {
+		blocks: [
+			{
+				id: 7,
+				collection: 'block_hero',
+				item: { id: 3, author: { id: 'u1' }, button_group: { id: 'g1', buttons: [{ id: 'b1' }] } },
+			},
+		],
+	};
+
+	test('routes a button through the page draft and the hero that links to its group', async () => {
+		const readParent = vi.fn(async () => parentItem);
+
+		const result = await resolveWriteTarget({
+			schema: linkedSchema(),
+			target: { collection: 'block_button', key: 'b1' },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent,
+		});
+
+		expect(result.kind).toBe('parent-version');
+
+		expect(readParent).toHaveBeenCalledWith({ collection: 'pages', key: 1, versionKey: 'draft' }, [
+			'blocks.id',
+			'blocks.collection',
+			'blocks.item:block_hero.id',
+			'blocks.item:block_hero.button_group.id',
+			'blocks.item:block_hero.button_group.buttons.id',
+		]);
+
+		expect(buildPayload(result as WriteTarget, { label: 'New' }, 'b1')).toEqual({
+			blocks: {
+				create: [],
+				update: [
+					{
+						id: 7,
+						collection: 'block_hero',
+						item: {
+							id: 3,
+							button_group: { id: 'g1', buttons: { create: [], update: [{ label: 'New', id: 'b1' }], delete: [] } },
+						},
+					},
+				],
+				delete: [],
+			},
+		});
+
+		const { path } = result as Extract<WriteTarget, { kind: 'parent-version' }>;
+		expect(findPathInitialValue(path, parentItem)).toEqual({ id: 'b1' });
+	});
+
+	test('refuses a button in a group the page does not link to', async () => {
+		const result = await resolveWriteTarget({
+			schema: linkedSchema(),
+			target: { collection: 'block_button', key: 'other' },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			readParent: vi.fn(async () => parentItem),
+		});
+
+		expect(result).toMatchObject({ kind: 'refuse', token: WRITE_TARGET_REFUSAL.RELATED_NOT_FOUND });
+	});
+
+	test("doesn't walk into linked system items, like a block's author", async () => {
+		const schema = linkedSchema([
+			relation('block_hero', 'author', 'directus_users'),
+			relation('block_button', 'owner', 'directus_users', { oneField: 'buttons' }),
+		]);
+
+		const result = await resolveWriteTarget({
+			schema,
+			target: { collection: 'block_button', key: 'b1' },
+			hint: { page: { collection: 'pages', item: 1, version: 'draft' } },
+			collectionHasVersioning: versionedCollections('pages'),
+			// The author holds the same button too, so walking into it would find two places
+			readParent: vi.fn(async () => ({
+				blocks: [
+					{
+						id: 7,
+						collection: 'block_hero',
+						item: {
+							id: 3,
+							author: { id: 'u1', buttons: [{ id: 'b1' }] },
+							button_group: { id: 'g1', buttons: [{ id: 'b1' }] },
+						},
+					},
+				],
+			})),
+		});
+
+		const { path } = result as Extract<WriteTarget, { kind: 'parent-version' }>;
+		expect(path.map((hop) => hop.collection)).toEqual(['block_hero', 'block_button_group', 'block_button']);
+	});
+});
+
 describe('draft binding', () => {
 	const blockSchema = () =>
 		createSchema([

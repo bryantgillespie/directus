@@ -58,4 +58,24 @@ describe('EditableList', () => {
 		document.body.innerHTML = `<div id="list" data-directus-list="collection:pages"></div>`;
 		expect(new EditableList(document.getElementById('list')!).isValid()).toBe(false);
 	});
+
+	it('accepts a list with no item only inside a row with an id', () => {
+		document.body.innerHTML = `
+			<div data-directus-list="collection:pages;item:1;field:blocks">
+				<section data-directus-row="10">
+					<div id="linked" data-directus-list="collection:block_button_group;item:;field:buttons"></div>
+				</section>
+				<section data-directus-row="">
+					<div id="unplaced" data-directus-list="collection:block_button_group;item:;field:buttons"></div>
+				</section>
+			</div>
+			<div id="loose" data-directus-list="collection:block_button_group;item:;field:buttons"></div>
+		`;
+
+		const list = (id: string) => new EditableList(document.getElementById(id)!);
+
+		expect(list('linked').isValid()).toBe(true);
+		expect(list('unplaced').isValid()).toBe(false);
+		expect(list('loose').isValid()).toBe(false);
+	});
 });

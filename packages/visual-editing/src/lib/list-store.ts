@@ -52,6 +52,11 @@ export class ListStore {
 		ListStore.capabilities = null;
 	}
 
+	/** The next snapshot counts as changed, so the lists are sent even if they're the same */
+	static forgetSnapshot() {
+		ListStore.lastSnapshot = '';
+	}
+
 	/** Returns the lists in document order, or null when nothing changed since the last call */
 	static takeChangedSnapshot(): ListData[] | null {
 		const sorted = [...ListStore.items].sort((a, b) =>

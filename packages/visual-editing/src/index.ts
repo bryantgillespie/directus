@@ -29,7 +29,17 @@ export async function apply({
 	const confirmed = await directusFrame.receiveConfirm();
 	if (!confirmed) return;
 
-	PageManager.onNavigation((data) => directusFrame.send('navigation', data));
+	PageManager.onNavigation((data) => {
+		directusFrame.send('navigation', data);
+
+		// The editor drops the old page's lists when it hears of the new page, which can be after the new
+		// page's lists went out (client-side routing), so they go out again
+		if (directusFrame.isBlocksEnabled()) {
+			ListStore.forgetSnapshot();
+			sendLists();
+		}
+	});
+
 	OverlayManager.addStyles();
 
 	const options = { customClass, onSaved };

@@ -141,6 +141,34 @@ describe('DraftRows.stamp', () => {
 		expect(document.getElementById('title')!.dataset['directusDraftItem']).toBe('p1');
 	});
 
+	it('matches a new row by its own fields when it also holds a list for an item its block links to', () => {
+		document.body.innerHTML = `
+			<div id="page" data-directus-list="collection:pages;item:1;field:blocks">
+				<section id="new" data-directus-row="">
+					<h1 id="headline" data-directus="collection:block_hero;item:;fields:headline">Hi</h1>
+					<div id="buttons" data-directus-list="collection:block_button_group;item:;field:buttons"></div>
+				</section>
+			</div>
+		`;
+
+		ListStore.addItem(new EditableList(document.getElementById('page')!, 'page'));
+
+		DraftRows.set({
+			page: {
+				order: ['n0', 'n1'],
+				created: {
+					n0: { collection: 'block_cta', item: 'c1' },
+					n1: { collection: 'block_hero', item: 'h1' },
+				},
+			},
+		});
+
+		expect(DraftRows.stamp()).toBe(true);
+		expect(EditableList.rowId(document.getElementById('new')!)).toBe('n1');
+		expect(document.getElementById('headline')!.dataset['directusDraftItem']).toBe('h1');
+		expect(document.getElementById('buttons')!.dataset['directusDraftItem']).toBeUndefined();
+	});
+
 	it('removes stamps when the editor stops sending them', () => {
 		setup();
 		DraftRows.set({ page: { order: ['a', 'n1'], created: { n1: { collection: 'block_pricing', item: 'p1' } } } });

@@ -71,9 +71,14 @@ export class DraftRows {
 		}
 	}
 
-	/** The collection of the row's own markers with an empty item, when they all agree */
+	/**
+	 * The collection of the row's own markers with an empty item, when they all agree. Field markers
+	 * decide when there are any, since a list in the row may belong to an item the block links to.
+	 */
 	private static collectionOf(row: HTMLElement) {
-		const collections = new Set(DraftRows.blankMarkers(row).map(({ collection }) => collection));
+		const markers = DraftRows.blankMarkers(row);
+		const fields = markers.filter(({ marker }) => marker.dataset['directus'] !== undefined);
+		const collections = new Set((fields.length ? fields : markers).map(({ collection }) => collection));
 		return collections.size === 1 ? [...collections][0]! : null;
 	}
 

@@ -254,8 +254,20 @@ export function useBlockLists({
 	 */
 	async function refreshDraft(clearDrafts = true) {
 		if (clearDrafts) drafts.clear();
+		const placed = placement();
 		await fetchDraftRows();
-		fetchRowInfo();
+		await fetchRowInfo();
+
+		// A list behind a block's link (like its buttons) is only placed once that block's row is known
+		if (placement() !== placed) {
+			await fetchDraftRows();
+			await fetchRowInfo();
+		}
+	}
+
+	/** Where each list sits under the page, to tell when newly known rows place more of them */
+	function placement() {
+		return supportedLists.value.map((list) => chainOf(list).length).join();
 	}
 
 	/** An item's draft was deleted or published elsewhere, so the ids known for its versions may be gone */
@@ -447,32 +459,62 @@ export function useBlockLists({
 	}
 
 	/**
-	 * The lists from the top-level item down to this one. A list only nests under a row when it belongs
-	 * to that row's item; a list on something the row merely links to (like a form) stands on its own.
+	 * The lists from the top-level item down to this one. A list nests under a row when it belongs to that
+	 * row's item, or to an item the row links to on its own (like a hero's button group); anything else
+	 * stands on its own.
 	 */
 	function chainOf(list: ListData): ListData[] {
-		const parent = parentOf(list);
+		const parent = linkOf(list)?.parentList;
 		return parent ? [...chainOf(parent), list] : [list];
 	}
 
-	function parentOf(list: ListData) {
+	/**
+	 * How a list hangs off its parent list's row: on the row's item itself, or through a to-one field of
+	 * that item (`via`), e.g. the buttons of a hero's button group. `collection` is the row item's.
+	 */
+	function linkOf(list: ListData): { parentList: ListData; collection: string; via: string | null } | null {
 		if (!list.parent) return null;
 
 		const parentList = lists.value.find((candidate) => candidate.key === list.parent!.key);
 		const parentSchema = parentList && getSchema(parentList);
 		if (!parentList || !parentSchema) return null;
 
+		const info = rowInfo.value[rowKey(parentList, list.parent.row)];
+
 		if (parentSchema.type === 'o2m') {
-			const owned = list.collection === parentSchema.rowCollection && String(list.item) === list.parent.row;
-			return owned ? parentList : null;
+			if (list.collection === parentSchema.rowCollection) {
+				return String(list.item) === list.parent.row ? { parentList, collection: list.collection, via: null } : null;
+			}
+		} else if (!info) {
+			return parentSchema.allowedCollections.includes(list.collection)
+				? { parentList, collection: list.collection, via: null }
+				: null;
+		} else if (info.collection === list.collection) {
+			return String(info.item) === String(list.item) ? { parentList, collection: list.collection, via: null } : null;
 		}
 
-		if (!parentSchema.allowedCollections.includes(list.collection)) return null;
+		const collection = parentSchema.type === 'o2m' ? parentSchema.rowCollection : info!.collection;
+		const via = getLinkField(collection, list.collection);
+		return via ? { parentList, collection, via } : null;
+	}
 
-		const info = rowInfo.value[rowKey(parentList, list.parent.row)];
-		return !info || (info.collection === list.collection && String(info.item) === String(list.item))
-			? parentList
-			: null;
+	/** The one to-one field of a collection that links to another, e.g. block_hero.button_group */
+	function getLinkField(collection: string, related: string) {
+		const fields = relationsStore.relations
+			.filter((relation) => relation.collection === collection && relation.related_collection === related)
+			.map((relation) => relation.field);
+
+		return fields.length === 1 ? fields[0]! : null;
+	}
+
+	/** The id of the item behind a list's parent row: the block for M2A rows, the row itself for O2M */
+	function rowItemOf(list: ListData) {
+		const parentList = linkOf(list)?.parentList;
+		if (!parentList) return null;
+
+		return getSchema(parentList)!.type === 'm2a'
+			? (rowInfo.value[rowKey(parentList, list.parent!.row)]?.item ?? null)
+			: list.parent!.row;
 	}
 
 	/**
@@ -488,38 +530,42 @@ export function useBlockLists({
 		chain = chainOf(list),
 		versionKey = version.value?.key ?? null,
 	): Promise<Record<string, any>[]> {
-		const root = chain[0]!;
 		const schema = getSchema(list)!;
+		const draft = await getDraft(chain[0]!, versionKey);
+
+		// Behind a to-one link, the published rows are read from the linked item the draft (or page) names
+		const linked = lastLinkIndex(chain);
+		const path = linked === -1 ? chain : chain.slice(linked);
+
+		const base =
+			linked === -1
+				? { collection: chain[0]!.collection, item: chain[0]!.item as PrimaryKey | null, inDraft: false }
+				: { collection: path[0]!.collection, ...(await resolveLinked(chain, linked, draft)) };
+
 		const requested: string[] = [];
 		let prefix = '';
 
-		for (let i = 0; i < chain.length - 1; i++) {
-			const parentSchema = getSchema(chain[i]!)!;
-			prefix += `${chain[i]!.field}.`;
+		for (let i = 0; i < path.length - 1; i++) {
+			const parentSchema = getSchema(path[i]!)!;
+			prefix += `${path[i]!.field}.`;
 			requested.push(`${prefix}${parentSchema.rowPrimaryKey}`);
-			if (parentSchema.type === 'm2a') prefix += `${parentSchema.junctionField}:${chain[i + 1]!.collection}.`;
+			if (parentSchema.type === 'm2a') prefix += `${parentSchema.junctionField}:${path[i + 1]!.collection}.`;
 		}
 
 		prefix += `${list.field}.`;
 
-		const [response, draft] = await Promise.all([
-			api.get(`${getEndpoint(root.collection)}/${encodeURIComponent(root.item)}`, {
-				params: {
-					fields: [
+		let node: Record<string, any> | null =
+			base.item == null
+				? null
+				: await readPublished(base.collection, base.item, base.inDraft, [
 						...requested,
 						...[schema.rowPrimaryKey, schema.sortField, ...fields].map((field) => `${prefix}${field}`),
-					],
-				},
-			}),
-			getDraft(root, versionKey),
-		]);
+					]);
 
-		let node: Record<string, any> | null = response.data.data;
-
-		for (let i = 0; i < chain.length - 1; i++) {
-			const parentSchema = getSchema(chain[i]!)!;
-			const rowId = chain[i + 1]!.parent!.row;
-			const row = (node?.[chain[i]!.field] ?? []).find((r: any) => String(r?.[parentSchema.rowPrimaryKey]) === rowId);
+		for (let i = 0; i < path.length - 1; i++) {
+			const parentSchema = getSchema(path[i]!)!;
+			const rowId = path[i + 1]!.parent!.row;
+			const row = (node?.[path[i]!.field] ?? []).find((r: any) => String(r?.[parentSchema.rowPrimaryKey]) === rowId);
 			node = parentSchema.type === 'm2a' ? row?.[parentSchema.junctionField!] : row;
 		}
 
@@ -534,6 +580,67 @@ export function useBlockLists({
 			.map((row, index) => ({ row, index, sort: row[schema.sortField] ?? Infinity }))
 			.sort((a, b) => a.sort - b.sort || a.index - b.index)
 			.map(({ row }) => row);
+	}
+
+	/**
+	 * A top-level or linked item as published. A linked item only the draft created isn't there yet, so
+	 * its rows are all in the draft.
+	 */
+	async function readPublished(collection: string, item: PrimaryKey, inDraft: boolean, fields: string[]) {
+		try {
+			const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, { params: { fields } });
+			return response.data.data as Record<string, any>;
+		} catch (error: any) {
+			if (inDraft && [403, 404].includes(error?.response?.status)) return null;
+			throw error;
+		}
+	}
+
+	/** The last list in a chain that hangs off its row through a to-one link, or -1 */
+	function lastLinkIndex(chain: ListData[]) {
+		for (let i = chain.length - 1; i > 0; i--) if (linkOf(chain[i]!)?.via) return i;
+		return -1;
+	}
+
+	/**
+	 * The item a list behind a to-one link belongs to, e.g. the button group of a hero: the one the draft
+	 * links to, else the published one. Null when there's none yet; the first save creates it. `inDraft`
+	 * when the draft holds the item's changes, so it may not be published yet.
+	 */
+	async function resolveLinked(
+		chain: ListData[],
+		index: number,
+		draft: Record<string, any> | null,
+	): Promise<{ item: PrimaryKey | null; inDraft: boolean }> {
+		const list = chain[index]!;
+		const { collection, via } = linkOf(list)!;
+		const primaryKey = getPrimaryKey(list.collection);
+		const draftItem = getDraftRowItem(draft, chain.slice(0, index + 1));
+
+		if (draftItem && via! in draftItem) {
+			const value = draftItem[via!];
+			if (!isPlainObject(value)) return { item: value ?? null, inDraft: false };
+
+			// Only an item the draft names can be added to again; integer keys only get theirs on publish
+			if (value[primaryKey] == null) throw new Error(`The draft's ${via} has no id yet`);
+			return { item: value[primaryKey], inDraft: true };
+		}
+
+		const owner = rowItemOf(list);
+		if (owner == null) return { item: null, inDraft: false };
+
+		try {
+			const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(owner)}`, {
+				params: { fields: [via] },
+			});
+
+			const value = response.data.data?.[via!];
+			return { item: isPlainObject(value) ? (value[primaryKey] ?? null) : (value ?? null), inDraft: false };
+		} catch (error: any) {
+			// A block only the draft created has no published link yet
+			if (draftItem && [403, 404].includes(error?.response?.status)) return { item: null, inDraft: false };
+			throw error;
+		}
 	}
 
 	/** The stored draft of a top-level item, or null when there's no draft open (or given) */
@@ -567,23 +674,41 @@ export function useBlockLists({
 		return drafts.get(cacheKey)!;
 	}
 
-	/** The draft's change to one list, found by following the lists' rows down from the top-level item */
+	/** The draft's change to one list, found by following the lists' rows (and links) down from the top-level item */
 	function getDraftChange(draft: Record<string, any> | null, chain: ListData[]): RelationalChange | null {
+		const list = chain[chain.length - 1]!;
+		let node = chain.length > 1 ? getDraftRowItem(draft, chain) : draft;
+
+		const via = chain.length > 1 ? linkOf(list)?.via : null;
+		if (via) node = node?.[via];
+
+		const change = isPlainObject(node) ? node![list.field] : undefined;
+		return isChange(change) ? change : null;
+	}
+
+	/**
+	 * The draft's entry for the item behind the last list's parent row (before any link the list goes
+	 * through), or null when the draft doesn't touch it. A linked item the draft only names by id is no
+	 * change, so lists below it read as published.
+	 */
+	function getDraftRowItem(draft: Record<string, any> | null, chain: ListData[]): Record<string, any> | null {
 		let node = draft;
 
-		for (let i = 0; i < chain.length; i++) {
-			const change = node?.[chain[i]!.field];
+		for (let i = 0; i < chain.length - 1; i++) {
+			const via = i > 0 ? linkOf(chain[i]!)?.via : null;
+			if (via) node = node?.[via];
+			if (!isPlainObject(node)) return null;
+
+			const change = node![chain[i]!.field];
 			if (!isChange(change)) return null;
-			if (i === chain.length - 1) return change;
 
 			const schema = getSchema(chain[i]!)!;
 			const rowId = chain[i + 1]!.parent!.row;
 			const entry = [...change.create, ...change.update].find((e) => String(e[schema.rowPrimaryKey]) === rowId);
 			node = schema.type === 'm2a' ? entry?.[schema.junctionField!] : entry;
-			if (!isPlainObject(node)) return null;
 		}
 
-		return null;
+		return isPlainObject(node) ? node : null;
 	}
 
 	/** Reads a block's own item for the fields panel, from the draft when there is one */
@@ -842,15 +967,52 @@ export function useBlockLists({
 		return field?.type === 'uuid' ? { ...values, [field.field]: uuid() } : values;
 	}
 
+	/**
+	 * Related items a panel edit creates get their ids up front too, so the draft can name them again,
+	 * e.g. a button group made from a hero's fields, and the buttons in it.
+	 */
+	function withNewIds(collection: string, values: Record<string, any>): Record<string, any> {
+		const result = { ...values };
+
+		for (const [field, value] of Object.entries(values)) {
+			const o2m = getO2M(collection, field);
+
+			if (o2m && isChange(value)) {
+				result[field] = {
+					...value,
+					create: value.create.map((entry) =>
+						isPlainObject(entry) ? withNewIds(o2m.collection, withId(o2m.collection, entry)) : entry,
+					),
+				};
+
+				continue;
+			}
+
+			const related = relationsStore
+				.getRelationsForField(collection, field)
+				.find((relation) => relation.collection === collection && relation.field === field)?.related_collection;
+
+			if (related && isPlainObject(value)) result[field] = withNewIds(related, withId(related, value));
+		}
+
+		return result;
+	}
+
+	function withId(collection: string, values: Record<string, any>) {
+		return getPrimaryKey(collection) in values ? values : withNewId(collection, values);
+	}
+
 	/** Fields holding lists of blocks, which the outline edits rather than the fields panel */
 	function getListFields(collection: string) {
 		return getO2MFields(collection).filter((field) => getO2M(collection, field)?.meta?.sort_field);
 	}
 
-	async function updateRow(list: ListData, row: string, edits: Record<string, any>) {
+	async function updateRow(list: ListData, row: string, values: Record<string, any>) {
 		const schema = getSchema(list)!;
 		const info = rowInfo.value[rowKey(list, row)];
 		if (!info) return false;
+
+		const edits = withNewIds(info.collection, values);
 
 		const itemPrimaryKey = getPrimaryKey(info.collection);
 
@@ -941,22 +1103,57 @@ export function useBlockLists({
 		});
 	}
 
-	/** Nests a list's change up through its parent lists to the top-level item, and writes it there */
+	/**
+	 * Nests a list's change up through its parent lists to the top-level item, and writes it there. A list
+	 * behind a to-one link goes through the block that links to it, creating the linked item (e.g. a
+	 * hero's button group) when there isn't one yet. Without a version, changes go straight to the item
+	 * that holds the list.
+	 */
 	async function writeChange(list: ListData, chain: ListData[], key: string | null, change: RelationalChange) {
 		let payload: Record<string, any> = { [list.field]: change };
 		let index = chain.length - 1;
+		const draft = key ? await getDraft(chain[0]!, key) : null;
 
-		while (key && index > 0) {
+		while (index > 0) {
 			const target = chain[index]!;
+			const link = linkOf(target)!;
 			const parentList = chain[index - 1]!;
 			const parentSchema = getSchema(parentList)!;
-			const item = { [getPrimaryKey(target.collection)]: target.item, ...payload };
+			if (!key && !link.via) break;
+
+			let item: Record<string, any>;
+
+			if (link.via) {
+				const { item: linked } = await resolveLinked(chain, index, draft);
+				const owner = rowItemOf(target);
+
+				if (!key && linked != null) {
+					await write(target.collection, linked, payload, null);
+					return;
+				}
+
+				if (owner == null) throw new Error(`No ${link.collection} to link ${target.collection} to`);
+
+				const linkedItem =
+					linked == null
+						? withNewId(target.collection, payload)
+						: { [getPrimaryKey(target.collection)]: linked, ...payload };
+
+				if (!key) {
+					await write(link.collection, owner, { [link.via]: linkedItem }, null);
+					return;
+				}
+
+				item = { [getPrimaryKey(link.collection)]: owner, [link.via]: linkedItem };
+			} else {
+				item = { [getPrimaryKey(target.collection)]: target.item, ...payload };
+			}
 
 			const row =
 				parentSchema.type === 'm2a'
 					? {
 							[parentSchema.rowPrimaryKey]: target.parent!.row,
-							[parentSchema.collectionField!]: target.collection,
+							[parentSchema.collectionField!]: link.collection,
 							[parentSchema.junctionField!]: item,
 						}
 					: item;
@@ -984,7 +1181,13 @@ export function useBlockLists({
 		return chain.every((entry, index) => {
 			if (index === 0) return true;
 			const info = rowInfo.value[rowKey(chain[index - 1]!, entry.parent!.row)];
-			return !!info && info.collection === entry.collection && String(info.item) === String(entry.item);
+			const link = linkOf(entry);
+			if (!info || !link) return false;
+
+			// A linked item is found from the row's block when saving, never taken from the site
+			return link.via
+				? info.collection === link.collection
+				: info.collection === entry.collection && String(info.item) === String(entry.item);
 		});
 	}
 

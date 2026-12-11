@@ -71,8 +71,21 @@ export class EditableList {
 		return element.parentElement?.closest<HTMLElement>(EditableList.LIST_SELECTOR) ?? null;
 	}
 
+	/**
+	 * A list with no item is still valid inside a row: it belongs to an item the row's block links to
+	 * that doesn't exist yet (like a hero's button group), and the editor finds or creates it from the row.
+	 */
 	isValid() {
-		return !!this.config.collection && !isBlank(String(this.config.item ?? '')) && !!this.config.field;
+		if (!this.config.collection || !this.config.field) return false;
+		return !isBlank(String(this.config.item ?? '')) || !!this.parentRow();
+	}
+
+	/** The row this list sits in, when that row has an id and belongs to the list just outside this one */
+	private parentRow() {
+		const parentList = EditableList.closestList(this.element);
+		const parentRow = this.element.parentElement?.closest<HTMLElement>(EditableList.ROW_SELECTOR);
+		if (!parentList || !parentRow || !EditableList.rowId(parentRow)) return null;
+		return EditableList.closestList(parentRow) === parentList ? { list: parentList, row: parentRow } : null;
 	}
 
 	/** Every row marker in the list, including draft-created rows that have no id yet */
@@ -92,18 +105,14 @@ export class EditableList {
 	}
 
 	toData(getKey: (element: HTMLElement) => string | undefined): ListData {
-		const parentList = EditableList.closestList(this.element);
-		const parentRow = this.element.parentElement?.closest<HTMLElement>(EditableList.ROW_SELECTOR);
-		const parentKey = parentList ? getKey(parentList) : undefined;
+		const parent = this.parentRow();
+		const parentKey = parent ? getKey(parent.list) : undefined;
 
 		return {
 			key: this.key,
 			...this.config,
 			rows: this.getRows().map(EditableList.rowId),
-			parent:
-				parentKey && parentRow && EditableList.rowId(parentRow) && EditableList.closestList(parentRow) === parentList
-					? { key: parentKey, row: EditableList.rowId(parentRow) }
-					: null,
+			parent: parent && parentKey ? { key: parentKey, row: EditableList.rowId(parent.row) } : null,
 		};
 	}
 }
