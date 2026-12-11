@@ -543,7 +543,10 @@ export class CollabHandler {
 			throw new InvalidPayloadError({ reason: `A list change to ${field} needs the list it results in` });
 		}
 
-		const ids = [...(patch.create ?? []), ...(patch.update ?? [])]
+		// Moving an entry only sets its position, which doesn't touch what someone else is editing in it
+		const moves = (entry: Record<string, unknown>) => Object.keys(entry).every((key) => key === 'id' || key === 'sort');
+
+		const ids = [...(patch.create ?? []), ...(patch.update ?? []).filter((entry) => !moves(entry))]
 			.map((entry) => entry['id'])
 			.concat(patch.delete ?? [])
 			.filter((id): id is string | number => typeof id === 'string' || typeof id === 'number');

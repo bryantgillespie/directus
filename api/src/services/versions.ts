@@ -29,7 +29,7 @@ import { validateAccess } from '../permissions/modules/validate-access/validate-
 import { getCollectionFromSchema } from '../utils/schema/get-collection-from-schema.js';
 import { shouldClearCache } from '../utils/should-clear-cache.js';
 import { transaction } from '../utils/transaction.js';
-import { getJsonListChangeFields, mergeDelta } from '../utils/versioning/merge-delta.js';
+import { applyJsonListChanges, getJsonListChangeFields, mergeDelta } from '../utils/versioning/merge-delta.js';
 import { splitRecursive } from '../utils/versioning/split-recursive.js';
 import { ActivityService } from './activity.js';
 import { ItemsService } from './items.js';
@@ -496,21 +496,22 @@ export class VersionsService extends ItemsService<ContentVersion> {
 			},
 		});
 
-		let finalVersionDelta: Record<string, any>;
+		// A change to part of a list in a JSON field applies to the draft's list, or the published one if the draft has none
+		const jsonFields = getJsonListChangeFields(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {});
+		let published: Record<string, any> = {};
 
-		if (opts?.mergeChanges) {
-			const jsonFields = getJsonListChangeFields(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {});
-			let published: Record<string, any> = {};
-
-			if (jsonFields.length && item != null) {
-				const itemsService = new ItemsService(collection, { knex: this.knex, schema: this.schema });
-				published = (await itemsService.readOne(item, { fields: jsonFields })) ?? {};
-			}
-
-			finalVersionDelta = mergeDelta(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {}, published);
-		} else {
-			finalVersionDelta = assign({}, existingDelta, revisionDelta);
+		if (jsonFields.length && item != null) {
+			const itemsService = new ItemsService(collection, { knex: this.knex, schema: this.schema });
+			published = (await itemsService.readOne(item, { fields: jsonFields })) ?? {};
 		}
+
+		const finalVersionDelta = opts?.mergeChanges
+			? mergeDelta(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {}, published)
+			: assign(
+					{},
+					existingDelta,
+					applyJsonListChanges(this.schema, collection, existingDelta ?? {}, revisionDelta ?? {}, published),
+				);
 
 		await sudoService.updateOne(key, { delta: finalVersionDelta }, ...deferred);
 

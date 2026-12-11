@@ -1216,8 +1216,8 @@ visual_editor_draft_gone:
 visual_editor_draft_gone_save:
   This change wasn't saved because its draft was published or discarded. Pick a version to keep editing.
 visual_editor_link_without_id:
-  This change wasn't saved. The list belongs to an item that only gets an id when the page is published, so publish
-  the page first.
+  This change wasn't saved. The list belongs to an item that only gets an id when the page is published, so publish the
+  page first.
 visual_editor_inline_mismatch:
   The page shows this text differently than it's stored, so it can't be edited in place. Edit it in the side panel
   instead.
@@ -2899,6 +2899,18 @@ interfaces:
     image_unavailable: Image unavailable
     image: Image
     description: Select an image file
+  block-builder:
+    block-builder: Block Builder
+    description: Build a page from blocks stored in one JSON field
+    add_block: Add Block
+    no_blocks: No blocks yet
+    no_block_types: Add block types in this field's options first
+    unknown_type: This block's type, "{type}", isn't in the field's options anymore
+    incompatible_data: The current value isn't a list of blocks
+    block_types: Block Types
+    add_block_type: Add Block Type
+    type_key: Type
+    type_key_note: Stored on each block, and used by the site to pick its component
   list:
     repeater: Repeater
     description: Create multiple entries of the same structure

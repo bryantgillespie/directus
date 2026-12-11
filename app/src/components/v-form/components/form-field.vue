@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ValidationError } from '@directus/types';
-import { parseJSON } from '@directus/utils';
+import { type JsonListChange, parseJSON } from '@directus/utils';
 import { isEqual } from 'lodash-es';
-import { computed, ref, watch } from 'vue';
+import { computed, provide, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ComparisonContext, FormField } from '../types';
 import FormFieldInterface from './form-field-interface.vue';
@@ -12,7 +12,7 @@ import FormFieldRawEditor from './form-field-raw-editor.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VMenu from '@/components/v-menu.vue';
 import { useClipboard } from '@/composables/use-clipboard';
-import { CollabFieldContext } from '@/composables/use-collab';
+import { COLLAB_PARTS, CollabFieldContext } from '@/composables/use-collab';
 import type { ContentVersionMaybeNew } from '@/types/versions';
 import { isFieldCollectionInactive } from '@/utils/collection-status';
 import { formatFieldFunction } from '@/utils/format-field-function';
@@ -67,6 +67,8 @@ const { t } = useI18n();
 const collectionInactive = computed(() => isFieldCollectionInactive(props.field));
 
 const { focusedBy, onFieldUnset, onFieldUpdate, onBlur, onFocus } = props.collabFieldContext;
+
+const { partMode, takePatch } = useCollabParts();
 
 const isDisabled = computed(() => {
 	if (props.disabled) return true;
@@ -136,13 +138,41 @@ function emitValue(value: any) {
 }
 
 function unsetValue() {
-	onFieldUnset();
+	if (!sendPatch(props.initialValue)) onFieldUnset();
 	emit('unset', props.field);
 }
 
 function updateValue(value: any) {
-	onFieldUpdate(value);
+	if (!sendPatch(value)) onFieldUpdate(value);
 	emit('update:modelValue', value);
+}
+
+/** An interface editing its list entry by entry sends the change with the value, so others' entries stay theirs */
+function sendPatch(value: unknown) {
+	const patch = takePatch();
+	if (!patch || !props.collabFieldContext.onFieldPatch) return false;
+	props.collabFieldContext.onFieldPatch(value ?? [], patch);
+	return true;
+}
+
+function useCollabParts() {
+	const partMode = ref(false);
+	let pending: JsonListChange | null = null;
+
+	provide(COLLAB_PARTS, {
+		enable: () => (partMode.value = true),
+		focusedBy: props.collabFieldContext.partsFocusedBy ?? computed(() => ({})),
+		focus: (id) => props.collabFieldContext.onPartFocus?.(id),
+		patch: (change) => (pending = change),
+	});
+
+	function takePatch() {
+		const patch = pending;
+		pending = null;
+		return patch;
+	}
+
+	return { partMode, takePatch };
 }
 
 function useRaw() {
@@ -279,8 +309,8 @@ function useComputedValues() {
 			@update:model-value="emitValue($event)"
 			@set-field-value="$emit('setFieldValue', $event)"
 			@readonly="interfaceLocked = $event"
-			@focusin="onFocus"
-			@focusout="onBlur"
+			@focusin="!partMode && onFocus()"
+			@focusout="!partMode && onBlur()"
 		/>
 
 		<FormFieldRawEditor

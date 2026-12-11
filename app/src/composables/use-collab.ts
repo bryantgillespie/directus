@@ -6,6 +6,9 @@ import {
 	ClientID,
 	ClientMessage,
 	Color,
+	focusesConflict,
+	getFocusField,
+	getPartFocus,
 	Item,
 	ITEM_FOCUS,
 	PrimaryKey,
@@ -13,9 +16,15 @@ import {
 	ServerMessage,
 	WS_TYPE,
 } from '@directus/types';
-import { isDetailedUpdateSyntax, isObject } from '@directus/utils';
+import {
+	applyJsonListChange,
+	isDetailedUpdateSyntax,
+	isJsonListChange,
+	isObject,
+	type JsonListChange,
+} from '@directus/utils';
 import { debounce, isEmpty, isEqual, isMatch, throttle } from 'lodash-es';
-import { computed, onBeforeUnmount, onMounted, ref, Ref, watch } from 'vue';
+import { computed, type ComputedRef, type InjectionKey, onBeforeUnmount, onMounted, ref, Ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import { sdk as baseSDK, SdkClient } from '@/sdk';
@@ -120,7 +129,27 @@ export type CollabFieldContext = {
 	onFocus: () => void;
 	onBlur: () => void;
 	focusedBy: Ref<CollabUser | undefined>;
+	/** For a list in a JSON field: who's on each entry, by entry id */
+	partsFocusedBy?: ComputedRef<Record<string, CollabUser>>;
+	/** Focus one entry of the field's list, or let go of it */
+	onPartFocus?: (id: string | number | null) => void;
+	/** Send the field's new list along with the change that made it, so others' edits to other entries stay */
+	onFieldPatch?: (value: unknown, patch: JsonListChange) => void;
 };
+
+/**
+ * What a form field gives an interface that edits a list in a JSON field entry by entry, like the block builder.
+ * Calling `enable` makes the field stop focusing as a whole, so people can work on different entries at once.
+ */
+export type CollabParts = {
+	enable: () => void;
+	focusedBy: ComputedRef<Record<string, CollabUser>>;
+	focus: (id: string | number | null) => void;
+	/** The change the next value the interface emits comes from */
+	patch: (change: JsonListChange) => void;
+};
+
+export const COLLAB_PARTS: InjectionKey<CollabParts> = Symbol('collab-parts');
 
 export type CollabContext = {
 	update: (changes: Item) => void;
@@ -384,12 +413,28 @@ export function useCollab(
 				return users.value.find((user) => user.connection === focusedBy[0]);
 			});
 
-			const context = {
+			const partsFocusedBy = computed(() => {
+				const result: Record<string, CollabUser> = {};
+				const prefix = getPartFocus(field, '');
+
+				for (const [cid, focus] of Object.entries(focused.value)) {
+					if (cid === String(connectionId.value) || !focus.startsWith(prefix)) continue;
+					const user = users.value.find((user) => String(user.connection) === cid);
+					if (user) result[focus.slice(prefix.length)] = user;
+				}
+
+				return result;
+			});
+
+			const context: CollabFieldContext = {
 				onFieldUpdate: (value: unknown) => onFieldUpdate(field, value),
 				onFieldUnset: () => onFieldUnset(field),
 				onBlur: () => onFocus(idleFocus()),
 				focusedBy,
 				onFocus: () => onFocus(field),
+				partsFocusedBy,
+				onPartFocus: (id) => onFocus(id === null ? idleFocus() : getPartFocus(field, id)),
+				onFieldPatch: (value, patch) => onFieldPatch(field, value, patch),
 			};
 
 			fieldContexts.set(field, context);
@@ -448,6 +493,27 @@ export function useCollab(
 		if (message.order > largestUpdateOrder) {
 			largestUpdateOrder = message.order;
 		} else {
+			return;
+		}
+
+		if (isJsonListChange(message.patch)) {
+			const field = message.field;
+
+			// Into the loaded list as well as the edited one: the sender saves its own change, so a save from here
+			// only sends this person's changes to the list, and their unsaved edits to other entries stay
+			if (initialValues.value) {
+				(initialValues.value as Record<string, any>)[field] = applyJsonListChange(
+					initialValues.value[field],
+					message.patch,
+				);
+			}
+
+			if (field in edits.value) {
+				const next = applyJsonListChange(edits.value[field], message.patch);
+				const { [field]: _, ...rest } = edits.value;
+				edits.value = isEqual(next, initialValues.value?.[field]) ? rest : { ...rest, [field]: next };
+			}
+
 			return;
 		}
 
@@ -601,6 +667,16 @@ export function useCollab(
 		});
 	}, 100);
 
+	// Sent at once, not throttled: dropping a change between two others would lose an add or a delete for everyone
+	function onFieldPatch(field: string, value: unknown, patch: JsonListChange) {
+		sendMessage({
+			action: ACTION.CLIENT.UPDATE,
+			field,
+			changes: value,
+			patch,
+		});
+	}
+
 	function update(changes: Item) {
 		edits.value = Object.assign({}, edits.value, changes);
 
@@ -615,8 +691,15 @@ export function useCollab(
 	}
 
 	const onFocus = debounce((field: string | null) => {
-		if (field && field !== ITEM_FOCUS && Object.values(focused.value).includes(field)) return;
-		if (field && field !== ITEM_FOCUS && !fieldsStore.getField(collection.value, field)?.schema) return;
+		if (
+			field &&
+			Object.entries(focused.value).some(
+				([cid, focus]) => cid !== String(connectionId.value) && focusesConflict(focus, field),
+			)
+		)
+			return;
+
+		if (field && field !== ITEM_FOCUS && !fieldsStore.getField(collection.value, getFocusField(field))?.schema) return;
 
 		sendMessage({
 			action: ACTION.CLIENT.FOCUS,

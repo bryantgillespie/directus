@@ -46,6 +46,25 @@ export function getJsonListChangeFields(
 		.map(([field]) => field);
 }
 
+/** The save with each change to part of a JSON list applied, for a plain save that replaces fields */
+export function applyJsonListChanges(
+	schema: SchemaOverview,
+	collection: string,
+	base: Record<string, any>,
+	incoming: Record<string, any>,
+	published: Record<string, any> = {},
+): Record<string, any> {
+	const result = { ...incoming };
+
+	for (const [field, value] of Object.entries(incoming)) {
+		if (!isJsonField(schema, collection, field) || !isJsonListChange(value)) continue;
+		assertJsonChangeSize(value);
+		result[field] = applyJsonListChange(field in base ? base[field] : published[field], value);
+	}
+
+	return result;
+}
+
 function mergeInto(
 	schema: SchemaOverview,
 	collection: string,

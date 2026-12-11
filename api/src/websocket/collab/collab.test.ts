@@ -887,6 +887,16 @@ describe('CollabHandler', () => {
 			expect(room.update).not.toHaveBeenCalled();
 		});
 
+		test('lets a reorder move a block someone else is on', async () => {
+			vi.mocked(getSchema).mockResolvedValue(schema as any);
+			const room = mockRoom((focus) => (focus === 'blocks.a' ? 'other' : undefined));
+			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(room as any);
+
+			await handler.onUpdate(mockClient, message('blocks', { update: [{ id: 'a', sort: 2 }] }));
+
+			expect(room.update).toHaveBeenCalled();
+		});
+
 		test('refuses a patch to a field that holds no JSON', async () => {
 			vi.mocked(getSchema).mockResolvedValue(schema as any);
 			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(mockRoom() as any);

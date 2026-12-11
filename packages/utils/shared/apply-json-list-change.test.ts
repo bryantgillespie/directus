@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyJsonListChange, isJsonListChange } from './apply-json-list-change.js';
+import { applyJsonListChange, diffJsonList, isJsonListChange } from './apply-json-list-change.js';
 
 const blocks = [
 	{ id: 'a', type: 'hero', headline: 'A' },
@@ -115,5 +115,47 @@ describe('applyJsonListChange', () => {
 		const copy = structuredClone(blocks);
 		applyJsonListChange(blocks, { update: [{ id: 'a', headline: 'A2' }], delete: ['b'] });
 		expect(blocks).toEqual(copy);
+	});
+});
+
+describe('diffJsonList', () => {
+	it('is null when nothing changed', () => {
+		expect(diffJsonList(blocks, structuredClone(blocks))).toBeNull();
+	});
+
+	it('sends only the entries that changed, whole', () => {
+		const next = blocks.map((block) => (block.id === 'b' ? { ...block, headline: 'B2' } : block));
+		expect(diffJsonList(blocks, next)).toEqual({ update: [{ id: 'b', type: 'cta', headline: 'B2' }] });
+	});
+
+	it('places new entries and drops deleted ones', () => {
+		const next = [blocks[0]!, { id: 'n', type: 'text' }, blocks[2]!];
+
+		expect(diffJsonList(blocks, next)).toEqual({
+			create: [{ id: 'n', type: 'text', sort: 2 }],
+			delete: ['b'],
+		});
+	});
+
+	it('gives every entry its position when the order changed', () => {
+		const next = [blocks[2]!, blocks[0]!, blocks[1]!];
+
+		expect(diffJsonList(blocks, next)).toEqual({
+			update: [
+				{ id: 'c', sort: 1 },
+				{ id: 'a', sort: 2 },
+				{ id: 'b', sort: 3 },
+			],
+		});
+	});
+
+	it("rebuilds the next list when applied to the base, and keeps another editor's entry", () => {
+		const next = [{ ...blocks[2]!, headline: 'C2' }, blocks[0]!];
+		const change = diffJsonList(blocks, next)!;
+
+		expect(applyJsonListChange(blocks, change)).toEqual(next);
+
+		const elsewhere = applyJsonListChange(blocks, { update: [{ id: 'a', headline: 'A2' }] });
+		expect(applyJsonListChange(elsewhere, change).map((entry) => entry['headline'])).toEqual(['C2', 'A2']);
 	});
 });

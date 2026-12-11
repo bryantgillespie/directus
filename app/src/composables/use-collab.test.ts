@@ -292,6 +292,60 @@ describe('useCollab', () => {
 		expect(edits.value.author).toBeUndefined();
 	});
 
+	test("applies another person's block change to the loaded and the edited list", async () => {
+		initialValues.value = {
+			blocks: [
+				{ id: 'a', headline: 'A' },
+				{ id: 'b', headline: 'B' },
+			],
+		};
+
+		// This person's own unsaved edit to block b
+		edits.value = {
+			blocks: [
+				{ id: 'a', headline: 'A' },
+				{ id: 'b', headline: 'Mine' },
+			],
+		};
+
+		useCollab(collection, item, version, initialValues, edits, getItem);
+		emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.INIT,
+			room: 'test-room',
+			connection: 'conn-1',
+			collection: 'test_collection',
+			item: '123',
+			changes: { blocks: edits.value['blocks'] },
+			users: [],
+			focuses: {},
+		});
+
+		await emitWebSocketMessage({
+			type: 'collab',
+			action: ACTION.SERVER.UPDATE,
+			room: 'test-room',
+			field: 'blocks',
+			changes: [],
+			patch: { update: [{ id: 'a', headline: 'Theirs' }] },
+			order: 1,
+		});
+
+		expect(initialValues.value['blocks']).toEqual([
+			{ id: 'a', headline: 'Theirs' },
+			{ id: 'b', headline: 'B' },
+		]);
+
+		expect(edits.value['blocks']).toEqual([
+			{ id: 'a', headline: 'Theirs' },
+			{ id: 'b', headline: 'Mine' },
+		]);
+	});
+
 	test('handles service unavailable error and disconnects', async () => {
 		useCollab(collection, item, version, initialValues, edits, getItem);
 		emitWebSocketOpen();

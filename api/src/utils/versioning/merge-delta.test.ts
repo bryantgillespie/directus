@@ -1,6 +1,6 @@
 import { SchemaBuilder } from '@directus/schema-builder';
 import { describe, expect, test } from 'vitest';
-import { getJsonListChangeFields, MAX_CHANGE_ENTRIES, mergeDelta } from './merge-delta.js';
+import { applyJsonListChanges, getJsonListChangeFields, MAX_CHANGE_ENTRIES, mergeDelta } from './merge-delta.js';
 
 const schema = new SchemaBuilder()
 	.collection('pages', (c) => {
@@ -326,6 +326,17 @@ describe('mergeDelta with a list in a JSON field', () => {
 	test('refuses a change with too many entries', () => {
 		const create = Array.from({ length: MAX_CHANGE_ENTRIES + 1 }, (_, index) => ({ id: String(index) }));
 		expect(() => mergeDelta(schema, 'pages', {}, { content: { create } })).toThrow();
+	});
+
+	test('applies a change in a plain save too, and leaves other fields as sent', () => {
+		const result = applyJsonListChanges(
+			schema,
+			'pages',
+			{ content: [{ id: 'a', headline: 'A' }] },
+			{ title: 'New', content: { update: [{ id: 'a', headline: 'A2' }] } },
+		);
+
+		expect(result).toEqual({ title: 'New', content: [{ id: 'a', headline: 'A2' }] });
 	});
 
 	test('names the fields that need their published list', () => {

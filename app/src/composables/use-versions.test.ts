@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import { useVersions } from './use-versions';
 import api from '@/api';
+import { useFieldsStore } from '@/stores/fields';
 
 vi.mock('@/api');
 
@@ -439,6 +440,50 @@ describe('useVersions', () => {
 			await saveVersion(edits, item, { patchRevision: true });
 
 			expect(api.post).toHaveBeenCalledWith('/versions/version-123/save?patchRevision', { title: 'new value' });
+		});
+
+		it("sends a JSON list as the change from the loaded list, so others' blocks stay", async () => {
+			const existingVersion: ContentVersion = {
+				id: 'version-123',
+				key: 'draft',
+				name: null,
+				collection: 'test_collection',
+				item: '1',
+				hash: 'abc',
+				date_created: '2024-01-01',
+				date_updated: '2024-01-01',
+				user_created: 'user-1',
+				user_updated: 'user-1',
+				delta: {},
+			};
+
+			vi.mocked(useFieldsStore().getField).mockImplementation(
+				(_collection: string, field: string) => ({ type: field === 'blocks' ? 'json' : 'string' }) as any,
+			);
+
+			vi.mocked(api.get).mockResolvedValueOnce({ data: { data: [existingVersion] } });
+			vi.mocked(api.post).mockResolvedValueOnce({ data: { data: {} } });
+			vi.mocked(api.get).mockResolvedValueOnce({ data: { data: [existingVersion] } });
+
+			const { versions, currentVersion, saveVersion } = useVersions(ref('test_collection'), ref(false), ref('1'));
+
+			await vi.waitFor(() => expect(api.get).toHaveBeenCalled());
+			currentVersion.value = versions.value.find((v) => v.key === 'draft') ?? null;
+
+			const loaded = [
+				{ id: 'a', headline: 'A' },
+				{ id: 'b', headline: 'B' },
+			];
+
+			const edits = ref<Record<string, any>>({ title: 'New', blocks: [loaded[0], { id: 'b', headline: 'B2' }] });
+			const item = ref<Record<string, any>>({ id: '1', title: 'Old', blocks: loaded });
+
+			await saveVersion(edits, item);
+
+			expect(api.post).toHaveBeenCalledWith('/versions/version-123/save', {
+				title: 'New',
+				blocks: { update: [{ id: 'b', headline: 'B2' }] },
+			});
 		});
 
 		it('should omit ?patchRevision for brand-new versions even if opts.patchRevision is true', async () => {

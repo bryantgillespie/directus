@@ -1,3 +1,4 @@
+import { isEqual } from 'lodash-es';
 import { isObject } from './is-object.js';
 
 type Entry = Record<string, unknown>;
@@ -85,4 +86,48 @@ function mergeEntry(current: Entry, incoming: Entry): Entry {
 /** A new entry can still hold changes for its own lists, e.g. a copy of a block with its buttons as creates */
 function materialize(values: Entry): Entry {
 	return mergeEntry({}, values);
+}
+
+/** A list whose entries are all objects with an id, so a change to it can be told entry by entry */
+export function isJsonList(value: unknown): value is Entry[] {
+	return Array.isArray(value) && value.every((entry) => isObject(entry) && entry['id'] != null);
+}
+
+/**
+ * The change that turns `base` into `next`, entry by entry: whole entries for new or changed ones, deleted ids,
+ * and every entry's position when the order changed. `null` when they hold the same entries in the same order.
+ */
+export function diffJsonList(base: Entry[], next: Entry[]): JsonListChange | null {
+	const before = new Map(base.map((entry) => [String(entry['id']), entry]));
+	const after = new Set(next.map((entry) => String(entry['id'])));
+	const kept = next.filter((entry) => before.has(String(entry['id'])));
+
+	const reordered = !isEqual(
+		kept.map((entry) => String(entry['id'])),
+		base.filter((entry) => after.has(String(entry['id']))).map((entry) => String(entry['id'])),
+	);
+
+	const create: Entry[] = [];
+	const update: Entry[] = [];
+
+	next.forEach((entry, index) => {
+		const previous = before.get(String(entry['id']));
+		const sort = { sort: index + 1 };
+
+		if (!previous) create.push({ ...entry, ...sort });
+		else if (!isEqual(previous, entry)) update.push({ ...entry, ...(reordered ? sort : {}) });
+		else if (reordered) update.push({ id: entry['id'], ...sort });
+	});
+
+	const deleted = base
+		.filter((entry) => !after.has(String(entry['id'])))
+		.map((entry) => entry['id'] as string | number);
+
+	if (!create.length && !update.length && !deleted.length) return null;
+
+	return {
+		...(create.length ? { create } : {}),
+		...(update.length ? { update } : {}),
+		...(deleted.length ? { delete: deleted } : {}),
+	};
 }

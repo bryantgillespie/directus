@@ -1,11 +1,13 @@
 import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, Filter, Item, PrimaryKey } from '@directus/types';
+import { diffJsonList, isJsonList } from '@directus/utils';
 import { useRouteQuery } from '@vueuse/router';
 import { isEqual } from 'lodash-es';
 import { computed, ref, type Ref, watch } from 'vue';
 import { useCollectionPermissions } from './use-permissions';
 import api from '@/api';
 import { VALIDATION_TYPES } from '@/constants';
+import { useFieldsStore } from '@/stores/fields';
 import { APIError } from '@/types/error';
 import type { ContentVersionMaybeNew, ContentVersionWithType, NewContentVersion } from '@/types/versions';
 import { unexpectedError } from '@/utils/unexpected-error';
@@ -265,7 +267,7 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 
 			const {
 				data: { data: savedData },
-			} = await api.post(endpoint, editsToSave);
+			} = await api.post(endpoint, toListChanges(editsToSave, item.value));
 
 			item.value = item.value ? Object.assign(item.value, savedData) : savedData;
 			clearSavedEditKeys(edits, editsToSave);
@@ -278,6 +280,29 @@ export function useVersions(collection: Ref<string>, isSingleton: Ref<boolean>, 
 		} catch (error) {
 			versionErrorHandler(error, { silent: true });
 		}
+	}
+
+	/**
+	 * A list in a JSON field, like a page's blocks, is sent as the change from the loaded list, so people saving
+	 * different entries at once don't replace each other's. Others' live edits are already in the loaded list.
+	 */
+	function toListChanges(edits: Record<string, any>, base: Item | null) {
+		const fieldsStore = useFieldsStore();
+		const result: Record<string, any> = {};
+
+		for (const [field, value] of Object.entries(edits)) {
+			const loaded = base?.[field];
+
+			if (fieldsStore.getField(collection.value, field)?.type === 'json' && isJsonList(value) && isJsonList(loaded)) {
+				const change = diffJsonList(loaded, value);
+				if (change) result[field] = change;
+				continue;
+			}
+
+			result[field] = value;
+		}
+
+		return result;
 	}
 
 	function clearSavedEditKeys(edits: Ref<Record<string, any>>, savedEdits: Record<string, any>) {
