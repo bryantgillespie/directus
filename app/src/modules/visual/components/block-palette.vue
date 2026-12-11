@@ -65,7 +65,15 @@ function onClick(list: ListData, collection: string) {
 
 const collectionsStore = useCollectionsStore();
 
-type PaletteItem = { collection: string; name: string; icon: string; owner: string | null; list: ListData };
+/** `owner` is the block type it goes in, or null when the name already says it; `near` means it adds to the selection */
+type PaletteItem = {
+	collection: string;
+	name: string;
+	icon: string;
+	owner: string | null;
+	near: boolean;
+	list: ListData;
+};
 
 /** The page's own lists, like Puck's component list; each shows the block types it takes */
 const pageGroups = computed(() =>
@@ -75,7 +83,7 @@ const pageGroups = computed(() =>
 			list,
 			label: getListLabel(list),
 			afterLabel: selected?.key === list.key ? rowInfo[`${list.key}:${selected.row}`]?.label : null,
-			items: toItems(list, null),
+			items: toItems(list, null, false),
 		})),
 );
 
@@ -90,18 +98,12 @@ const childItems = computed(() => {
 		const owner = rowInfo[`${list.parent!.key}:${list.parent!.row}`];
 		const ownerName = owner ? (collectionsStore.getCollection(owner.collection)?.name ?? null) : null;
 
-		for (const item of toItems(list, ownerName)) {
+		for (const item of toItems(list, ownerName, isNear(list))) {
 			if (!byCollection.has(item.collection)) byCollection.set(item.collection, item);
 		}
 	}
 
 	return [...byCollection.values()];
-});
-
-/** The block a click on a child type adds to, when the selection picks one */
-const childTarget = computed(() => {
-	const near = lists.find((list) => list.parent && isNear(list));
-	return near ? (rowInfo[`${near.parent!.key}:${near.parent!.row}`]?.label ?? null) : null;
 });
 
 /** Child lists, the ones at or under the selected block first */
@@ -116,10 +118,11 @@ function isNear(list: ListData) {
 	return list.parent?.key === selected.key && list.parent.row === selected.row;
 }
 
-function toItems(list: ListData, owner: string | null): PaletteItem[] {
+function toItems(list: ListData, owner: string | null, near: boolean): PaletteItem[] {
 	return getCreatableCollections(list).flatMap((collection) => {
 		const info = collectionsStore.getCollection(collection);
-		return info ? [{ collection, name: info.name, icon: info.icon, owner, list }] : [];
+		if (!info) return [];
+		return [{ collection, name: info.name, icon: info.icon, owner: owner === info.name ? null : owner, near, list }];
 	});
 }
 </script>
@@ -159,9 +162,6 @@ function toItems(list: ListData, owner: string | null): PaletteItem[] {
 			<section v-if="childItems.length > 0" class="group">
 				<div class="group-header">
 					<span class="group-label">{{ $t('visual_editor_palette_inside_blocks') }}</span>
-					<span v-if="childTarget" class="group-after">
-						{{ $t('visual_editor_insert_into', { block: childTarget }) }}
-					</span>
 				</div>
 
 				<div class="grid">
@@ -176,7 +176,8 @@ function toItems(list: ListData, owner: string | null): PaletteItem[] {
 					>
 						<VIcon :name="item.icon" small />
 						<span class="name">{{ item.name }}</span>
-						<span v-if="item.owner" class="owner">{{ item.owner }}</span>
+						<span v-if="item.near" class="owner near">{{ $t('visual_editor_palette_selected_block') }}</span>
+						<span v-else-if="item.owner" class="owner">{{ item.owner }}</span>
 						<VIcon class="add" name="add" x-small />
 					</button>
 				</div>
@@ -242,6 +243,16 @@ function toItems(list: ListData, owner: string | null): PaletteItem[] {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.owner {
+		color: var(--theme--foreground-subdued);
+		font-size: 12px;
+		white-space: nowrap;
+
+		&.near {
+			color: var(--theme--primary);
+		}
 	}
 
 	.add {
