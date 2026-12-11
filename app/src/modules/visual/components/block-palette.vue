@@ -65,32 +65,73 @@ function onClick(list: ListData, collection: string) {
 
 const collectionsStore = useCollectionsStore();
 
-/** Every list on the page with the block types it takes, like Puck's component list */
-const groups = computed(() =>
-	lists.map((list) => {
-		const parentLabel = list.parent ? rowInfo[`${list.parent.key}:${list.parent.row}`]?.label : null;
-		const afterLabel = selected?.key === list.key ? rowInfo[`${list.key}:${selected.row}`]?.label : null;
+type PaletteItem = { collection: string; name: string; icon: string; owner: string | null; list: ListData };
 
-		return {
+/** The page's own lists, like Puck's component list; each shows the block types it takes */
+const pageGroups = computed(() =>
+	lists
+		.filter((list) => !list.parent)
+		.map((list) => ({
 			list,
-			label: parentLabel ? `${getListLabel(list)} · ${parentLabel}` : getListLabel(list),
-			afterLabel,
-			collections: getCreatableCollections(list)
-				.map((collection) => collectionsStore.getCollection(collection))
-				.filter((collection) => !!collection),
-		};
-	}),
+			label: getListLabel(list),
+			afterLabel: selected?.key === list.key ? rowInfo[`${list.key}:${selected.row}`]?.label : null,
+			items: toItems(list, null),
+		})),
 );
+
+/**
+ * Types that go inside blocks (cards, logos), each listed once however many blocks on the page take it.
+ * A click adds to the selected block, or the one the selection sits in, else the first block that takes it.
+ */
+const childItems = computed(() => {
+	const byCollection = new Map<string, PaletteItem>();
+
+	for (const list of rankChildLists()) {
+		const owner = rowInfo[`${list.parent!.key}:${list.parent!.row}`];
+		const ownerName = owner ? (collectionsStore.getCollection(owner.collection)?.name ?? null) : null;
+
+		for (const item of toItems(list, ownerName)) {
+			if (!byCollection.has(item.collection)) byCollection.set(item.collection, item);
+		}
+	}
+
+	return [...byCollection.values()];
+});
+
+/** The block a click on a child type adds to, when the selection picks one */
+const childTarget = computed(() => {
+	const near = lists.find((list) => list.parent && isNear(list));
+	return near ? (rowInfo[`${near.parent!.key}:${near.parent!.row}`]?.label ?? null) : null;
+});
+
+/** Child lists, the ones at or under the selected block first */
+function rankChildLists() {
+	const children = lists.filter((list) => list.parent);
+	return [...children.filter(isNear), ...children.filter((list) => !isNear(list))];
+}
+
+function isNear(list: ListData) {
+	if (!selected) return false;
+	if (list.key === selected.key) return true;
+	return list.parent?.key === selected.key && list.parent.row === selected.row;
+}
+
+function toItems(list: ListData, owner: string | null): PaletteItem[] {
+	return getCreatableCollections(list).flatMap((collection) => {
+		const info = collectionsStore.getCollection(collection);
+		return info ? [{ collection, name: info.name, icon: info.icon, owner, list }] : [];
+	});
+}
 </script>
 
 <template>
 	<div class="block-palette">
-		<VNotice v-if="groups.length === 0">{{ $t('visual_editor_no_block_lists') }}</VNotice>
+		<VNotice v-if="lists.length === 0">{{ $t('visual_editor_no_block_lists') }}</VNotice>
 
 		<template v-else>
 			<p class="hint">{{ $t('visual_editor_palette_hint') }}</p>
 
-			<section v-for="group in groups" :key="group.list.key" class="group">
+			<section v-for="group in pageGroups" :key="group.list.key" class="group">
 				<div class="group-header">
 					<span class="group-label">{{ group.label }}</span>
 					<span v-if="group.afterLabel" class="group-after">
@@ -100,16 +141,42 @@ const groups = computed(() =>
 
 				<div class="grid">
 					<button
-						v-for="collection in group.collections"
-						:key="collection.collection"
+						v-for="item in group.items"
+						:key="item.collection"
 						type="button"
 						class="block"
 						:disabled="saving"
-						@pointerdown="onPointerDown($event, collection.collection)"
-						@click="onClick(group.list, collection.collection)"
+						@pointerdown="onPointerDown($event, item.collection)"
+						@click="onClick(item.list, item.collection)"
 					>
-						<VIcon :name="collection.icon" small />
-						<span class="name">{{ collection.name }}</span>
+						<VIcon :name="item.icon" small />
+						<span class="name">{{ item.name }}</span>
+						<VIcon class="add" name="add" x-small />
+					</button>
+				</div>
+			</section>
+
+			<section v-if="childItems.length > 0" class="group">
+				<div class="group-header">
+					<span class="group-label">{{ $t('visual_editor_palette_inside_blocks') }}</span>
+					<span v-if="childTarget" class="group-after">
+						{{ $t('visual_editor_insert_into', { block: childTarget }) }}
+					</span>
+				</div>
+
+				<div class="grid">
+					<button
+						v-for="item in childItems"
+						:key="item.collection"
+						type="button"
+						class="block"
+						:disabled="saving"
+						@pointerdown="onPointerDown($event, item.collection)"
+						@click="onClick(item.list, item.collection)"
+					>
+						<VIcon :name="item.icon" small />
+						<span class="name">{{ item.name }}</span>
+						<span v-if="item.owner" class="owner">{{ item.owner }}</span>
 						<VIcon class="add" name="add" x-small />
 					</button>
 				</div>
