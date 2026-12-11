@@ -75,6 +75,7 @@ import RevisionsSidebarDetail from '@/views/private/components/revisions-sidebar
 import SaveOptions from '@/views/private/components/save-options.vue';
 import SharesSidebarDetail from '@/views/private/components/shares-sidebar-detail.vue';
 import PrivateViewResizeHandle from '@/views/private/private-view/components/private-view-resize-handle.vue';
+import { useNavBarStore } from '@/views/private/private-view/stores/nav-bar';
 
 interface Props {
 	collection: string;
@@ -520,6 +521,31 @@ const { visualEditingEnabled, visualModuleEnabled } = useVisualEditing({
 watch(previewUrl, (url) => {
 	if (!url) livePreviewFullWidth.value = false;
 });
+
+// The full-width preview is a page builder (outline, page, block fields), so it takes the nav's space too, and gives
+// it back after
+const navBarStore = useNavBarStore();
+let navCollapsedForPreview = false;
+
+watch(
+	() => livePreviewActive.value && livePreviewFullWidth.value && !isMobile.value,
+	(full) => {
+		if (full && !navBarStore.collapsed) {
+			navBarStore.collapse();
+			navCollapsedForPreview = true;
+		} else if (!full) {
+			restoreNavBar();
+		}
+	},
+	{ immediate: true },
+);
+
+onBeforeUnmount(restoreNavBar);
+
+function restoreNavBar() {
+	if (navCollapsedForPreview) navBarStore.expand();
+	navCollapsedForPreview = false;
+}
 
 let popupWindow: Window | null = null;
 

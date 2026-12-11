@@ -4,15 +4,18 @@ import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { computed, provide, ref, toRef, useTemplateRef, watch } from 'vue';
 import VDrawer from '@/components/v-drawer.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
+import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
 import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
+import OverlayItem from '@/views/private/components/overlay-item.vue';
 
 /**
  * The live preview's editing layer with the visual editor's block controls: moving, duplicating, removing and
- * editing a page's blocks on the site, saved through the page's draft. A block's fields open in a drawer.
+ * editing a page's blocks on the site, saved through the page's draft. A block's fields open in a drawer, or with
+ * `panels` (the full-width preview) the page's outline and the selected block's fields sit beside the site.
  */
 const props = defineProps<{
 	frameSrc: string;
@@ -24,6 +27,8 @@ const props = defineProps<{
 	canUseDraft?: boolean;
 	/** Runs before each block save, e.g. so the item form's own unsaved edits reach the draft first */
 	beforeWrite?: () => Promise<unknown>;
+	/** Where the outline and the block fields go when the preview is wide enough to show them beside the site */
+	panels?: { start: HTMLElement; end: HTMLElement } | null;
 }>();
 
 const emit = defineEmits<{
@@ -64,6 +69,10 @@ const target = site.blockTarget;
 watch(target, (value) => {
 	if (!value) drawerOpen.value = false;
 });
+
+const { creating, creatingActive } = site;
+
+const hasBlocks = computed(() => blocks.lists.value.length > 0);
 </script>
 
 <template>
@@ -89,7 +98,57 @@ watch(target, (value) => {
 		@switch-version="(key, onSwitched) => emit('switchVersion', key, onSwitched)"
 	/>
 
+	<template v-if="panels">
+		<Teleport v-if="hasBlocks" :to="panels.start">
+			<div class="panel">
+				<div class="panel-title">{{ $t('visual_editor_outline') }}</div>
+				<div class="panel-content">
+					<BlockOutline
+						:lists="blocks.lists.value"
+						:row-info="blocks.rowInfo.value"
+						:selected="blocks.selected.value"
+						:saving="blocks.saving.value"
+						:get-creatable-collections="blocks.getCreatableCollections"
+						:get-list-label="blocks.getListLabel"
+						:get-rows="blocks.getRows"
+						@select="site.onSelectRow"
+						@reorder="site.onOutlineReorder"
+						@remove="site.onRemoveRequest"
+						@duplicate="blocks.duplicate"
+						@hover="site.onOutlineHover"
+						@add="site.onAdd"
+					/>
+				</div>
+			</div>
+		</Teleport>
+
+		<Teleport v-if="hasBlocks" :to="panels.end">
+			<div class="panel">
+				<BlockFields
+					v-if="target"
+					:key="blocks.draftGone.value"
+					:collection="target.collection"
+					:primary-key="target.primaryKey"
+					:title="target.title"
+					:parent-title="target.parentTitle"
+					:hidden-fields="target.hiddenFields"
+					:field-definitions="target.json?.fields"
+					:icon="target.json?.icon"
+					:saving="blocks.saving.value"
+					:saved-item="blocks.savedItem.value"
+					:collab="false"
+					:read="target.read"
+					:save="target.save"
+					@preview="(changes) => site.onFieldsPreview(target!, changes)"
+					@back="target.back"
+				/>
+				<p v-else class="panel-hint">{{ $t('visual_editor_select_block_hint') }}</p>
+			</div>
+		</Teleport>
+	</template>
+
 	<VDrawer
+		v-else
 		:model-value="drawerOpen && !!target"
 		:title="target?.title ?? ''"
 		:icon="target?.json?.icon ?? 'crop_square'"
@@ -122,11 +181,44 @@ watch(target, (value) => {
 		:label="site.removingLabel.value"
 		@confirm="site.confirmRemove"
 	/>
+
+	<OverlayItem
+		v-if="creating"
+		v-model:active="creatingActive"
+		overlay="drawer"
+		:collection="creating.collection"
+		primary-key="+"
+		@input="site.onCreated"
+	/>
 </template>
 
 <style scoped>
 .drawer-content {
 	padding: var(--content-padding);
 	padding-block-start: 0;
+}
+
+.panel {
+	display: flex;
+	flex-direction: column;
+	block-size: 100%;
+	overflow-y: auto;
+}
+
+.panel-title {
+	padding: 0.75rem var(--sidebar-section-content-padding);
+	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
+	font-weight: 600;
+}
+
+.panel-content {
+	flex: 1;
+	overflow-y: auto;
+	padding: var(--sidebar-section-content-padding);
+}
+
+.panel-hint {
+	padding: var(--sidebar-section-content-padding);
+	color: var(--theme--foreground-subdued);
 }
 </style>

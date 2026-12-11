@@ -1228,6 +1228,7 @@ visual_editor_palette_inside_blocks: Inside blocks
 visual_editor_palette_selected_block: Adds to selected
 visual_editor_outline: Outline
 visual_editor_fields: Fields
+visual_editor_select_block_hint: Select a block on the page or in the outline to edit its fields.
 toggle_fields_panel: Toggle Fields Panel
 visual_editor_delete_block_copy: '"{block}" will be removed from the page. This is saved right away.'
 editing_draft_version: Editing on draft version

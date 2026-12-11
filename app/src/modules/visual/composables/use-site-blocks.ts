@@ -22,6 +22,8 @@ import { useNotificationsStore } from '@/stores/notifications';
 import { usePermissionsStore } from '@/stores/permissions';
 import { unexpectedError } from '@/utils/unexpected-error';
 
+const AUTO_SPECIALS = new Set(['uuid', 'date-created', 'user-created', 'date-updated', 'user-updated']);
+
 /**
  * The block controls on the site (select, move, duplicate, remove, inline edits) and the fields of the selected
  * block, shared by the visual editor and the item page's live preview. Both save through the page's draft.
@@ -88,6 +90,16 @@ export function useSiteBlocks({
 
 	useBlockAiTools({ blocks, reorder });
 
+	/** A new block with required fields to fill in first, shown in a create form */
+	const creating = ref<{ list: ListData; collection: string; index: number } | null>(null);
+
+	const creatingActive = computed({
+		get: () => creating.value !== null,
+		set: (active) => {
+			if (!active) creating.value = null;
+		},
+	});
+
 	const removing = ref<{ list: ListData; row: string } | null>(null);
 
 	const removeDialogActive = computed({
@@ -137,6 +149,13 @@ export function useSiteBlocks({
 		editInPanel,
 		onFieldsPreview,
 		sendPreview,
+		creating,
+		creatingActive,
+		dropNewBlock,
+		onAdd,
+		onCreated,
+		onOutlineReorder,
+		onOutlineHover,
 	};
 
 	function onSiteLists(lists: ListData[]) {
@@ -365,6 +384,50 @@ export function useSiteBlocks({
 		}
 
 		return false;
+	}
+
+	/** Like Puck, a dropped block appears right away, unless it has required fields to fill in first */
+	function dropNewBlock(list: ListData, collection: string, index: number) {
+		const values = blocks.getStarterValues(collection);
+		// Set by the insert itself
+		const setByInsert = new Set(blocks.getInsertFields(list));
+
+		const needsInput = fieldsStore.getFieldsForCollection(collection).some((field) => {
+			if (field.schema?.is_primary_key || setByInsert.has(field.field) || values[field.field] !== undefined)
+				return false;
+			if (field.schema?.default_value != null || field.meta?.special?.some((special) => AUTO_SPECIALS.has(special)))
+				return false;
+
+			// A NOT NULL column without a default fails the insert just like a required field
+			return field.meta?.required || (field.schema && !field.schema.is_nullable);
+		});
+
+		if (needsInput) creating.value = { list, collection, index };
+		else blocks.insert(list, collection, values, index);
+	}
+
+	/** Clicking a block type adds it after the selected block in that list, or at the end */
+	function onAdd(list: ListData, collection: string) {
+		const selected = blocks.selected.value;
+		const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
+		dropNewBlock(list, collection, selectedIndex === -1 ? list.rows.length : selectedIndex + 1);
+	}
+
+	function onCreated(edits: Record<string, any>) {
+		if (!creating.value) return;
+
+		const { list, collection, index } = creating.value;
+		blocks.insert(list, collection, edits, index);
+		creating.value = null;
+	}
+
+	function onOutlineReorder(list: ListData, rows: string[]) {
+		editingLayer.value?.sendRowOrder({ key: list.key, rows });
+		reorder(list, rows);
+	}
+
+	function onOutlineHover(list: ListData | null, row: string | null) {
+		editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
 	}
 
 	/** Unsaved changes in a block's or the page's fields, shown on the site as they're typed */

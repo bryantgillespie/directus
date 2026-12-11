@@ -126,6 +126,28 @@ const resizeHandle = ref<HTMLDivElement>();
 const frameEl = ref<HTMLIFrameElement>();
 
 const livePreviewSize = useElementSize(livePreviewEl);
+
+// Full width, the page's outline and block fields sit beside the site, like in the visual editor. Too narrow for
+// them, a block's fields open in a drawer instead.
+const BUILDER_MIN_WIDTH = 960;
+
+const builder = computed(
+	() =>
+		isFullWidth &&
+		visualEditingEnabled.value &&
+		!overlayProvided.value &&
+		livePreviewSize.width.value >= BUILDER_MIN_WIDTH,
+);
+
+const builderStartEl = ref<HTMLElement>();
+const builderEndEl = ref<HTMLElement>();
+
+const builderPanels = computed(() =>
+	builder.value && builderStartEl.value && builderEndEl.value
+		? { start: builderStartEl.value, end: builderEndEl.value }
+		: null,
+);
+
 const containerEl = ref<HTMLElement>();
 const containerSize = useElementSize(containerEl);
 const AUTO_ZOOM_PADDING = 48;
@@ -673,33 +695,40 @@ function useUrls() {
 			</SplitPanel>
 		</div>
 
-		<div v-else ref="containerEl" class="container">
-			<div class="iframe-view" :style="iframeViewStyle">
-				<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
-					<iframe
-						id="frame"
-						ref="frameEl"
-						:src="frameSrc"
-						:title="$t('live_preview.iframe_title')"
-						@load="onIframeLoad"
-					/>
-					<slot name="overlay" :frame-el :frame-src :zoom />
-					<SiteBlockLayer
-						v-if="visualEditingEnabled && !overlayProvided"
-						:frame-el="frameEl"
-						:frame-src="frameSrc"
-						:zoom
-						:version="version"
-						:show-editable-elements="showEditableElements"
-						:can-use-draft="blocksCanUseDraft"
-						:before-write="beforeBlockWrite"
-						@saved="(data) => emit('saved', data)"
-						@switch-version="onSwitchVersion"
-						@blocks-saved="emit('blocksSaved')"
-					/>
+		<div v-else class="body">
+			<div v-if="builder" ref="builderStartEl" class="builder-panel start" />
+
+			<div ref="containerEl" class="container">
+				<div class="iframe-view" :style="iframeViewStyle">
+					<div ref="resizeHandle" class="resize-handle" :style="frameBoxStyle">
+						<iframe
+							id="frame"
+							ref="frameEl"
+							:src="frameSrc"
+							:title="$t('live_preview.iframe_title')"
+							@load="onIframeLoad"
+						/>
+						<slot name="overlay" :frame-el :frame-src :zoom />
+						<SiteBlockLayer
+							v-if="visualEditingEnabled && !overlayProvided"
+							:frame-el="frameEl"
+							:frame-src="frameSrc"
+							:zoom
+							:version="version"
+							:show-editable-elements="showEditableElements"
+							:can-use-draft="blocksCanUseDraft"
+							:before-write="beforeBlockWrite"
+							:panels="builderPanels"
+							@saved="(data) => emit('saved', data)"
+							@switch-version="onSwitchVersion"
+							@blocks-saved="emit('blocksSaved')"
+						/>
+					</div>
 				</div>
+				<slot name="notifications" />
 			</div>
-			<slot name="notifications" />
+
+			<div v-if="builder" ref="builderEndEl" class="builder-panel end" />
 		</div>
 	</div>
 </template>
@@ -850,6 +879,42 @@ function useUrls() {
 		inline-size: 100%;
 		block-size: calc(100% - var(--preview--header--height));
 		overflow: auto;
+	}
+
+	.body {
+		display: flex;
+		block-size: calc(100% - var(--preview--header--height));
+
+		.container {
+			flex: 1;
+			min-inline-size: 0;
+			block-size: 100%;
+		}
+
+		// The page fills the space between the panels, with nothing around it
+		.builder-panel.start:has(> *) ~ .container .iframe-view {
+			padding: 0;
+		}
+	}
+
+	.builder-panel {
+		flex-shrink: 0;
+		background-color: var(--theme--sidebar--background);
+		font-family: var(--theme--sidebar--font-family);
+
+		&:not(:has(> *)) {
+			display: none;
+		}
+
+		&.start {
+			inline-size: 260px;
+			border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+		}
+
+		&.end {
+			inline-size: 320px;
+			border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
+		}
 	}
 
 	&.device-presets .container {

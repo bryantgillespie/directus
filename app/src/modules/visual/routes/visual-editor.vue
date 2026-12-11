@@ -2,7 +2,7 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type { ListData, PaletteTargetData } from '@directus/visual-editing/types';
+import type { PaletteTargetData } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil, uniqBy } from 'lodash-es';
@@ -37,7 +37,6 @@ import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
 import { useCollectionsStore } from '@/stores/collections';
-import { useFieldsStore } from '@/stores/fields';
 import { useNotificationsStore } from '@/stores/notifications';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
@@ -61,7 +60,6 @@ const { t } = useI18n();
 const router = useRouter();
 const serverStore = useServerStore();
 const collectionsStore = useCollectionsStore();
-const fieldsStore = useFieldsStore();
 const notificationsStore = useNotificationsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
@@ -117,7 +115,6 @@ const {
 	onSiteSelectRow,
 	onSelectRow,
 	onSiteMoveRow,
-	reorder,
 	onSiteDuplicateRow,
 	onSiteRowToContext,
 	onSiteRemoveRow,
@@ -127,6 +124,13 @@ const {
 	editInPanel,
 	onFieldsPreview: previewFields,
 	sendPreview,
+	creating,
+	creatingActive,
+	dropNewBlock,
+	onAdd,
+	onCreated,
+	onOutlineReorder,
+	onOutlineHover,
 } = useSiteBlocks({
 	blocks,
 	editingLayer,
@@ -391,15 +395,6 @@ function onOtherPageSaved() {
 	if (otherPageRoom.value?.published) presence.onSaved();
 }
 
-const creating = ref<{ list: ListData; collection: string; index: number } | null>(null);
-
-const creatingActive = computed({
-	get: () => creating.value !== null,
-	set: (active) => {
-		if (!active) creating.value = null;
-	},
-});
-
 const paletteDrag = ref<{ label: string; x: number; y: number } | null>(null);
 let paletteTarget: PaletteTargetData = null;
 
@@ -494,51 +489,6 @@ function onPaletteDragStart(collection: string, event: PointerEvent) {
 let cancelPaletteDrag: (() => void) | null = null;
 
 onBeforeUnmount(() => cancelPaletteDrag?.());
-
-const AUTO_SPECIALS = new Set(['uuid', 'date-created', 'user-created', 'date-updated', 'user-updated']);
-
-/** Like Puck, a dropped block appears right away, unless it has required fields to fill in first */
-function dropNewBlock(list: ListData, collection: string, index: number) {
-	const values = blocks.getStarterValues(collection);
-	// Set by the insert itself
-	const setByInsert = new Set(blocks.getInsertFields(list));
-
-	const needsInput = fieldsStore.getFieldsForCollection(collection).some((field) => {
-		if (field.schema?.is_primary_key || setByInsert.has(field.field) || values[field.field] !== undefined) return false;
-		if (field.schema?.default_value != null || field.meta?.special?.some((special) => AUTO_SPECIALS.has(special)))
-			return false;
-
-		// A NOT NULL column without a default fails the insert just like a required field
-		return field.meta?.required || (field.schema && !field.schema.is_nullable);
-	});
-
-	if (needsInput) creating.value = { list, collection, index };
-	else blocks.insert(list, collection, values, index);
-}
-
-/** Clicking a block type adds it after the selected block in that list, or at the end */
-function onAdd(list: ListData, collection: string) {
-	const selected = blocks.selected.value;
-	const selectedIndex = selected?.key === list.key ? list.rows.indexOf(selected.row) : -1;
-	dropNewBlock(list, collection, selectedIndex === -1 ? list.rows.length : selectedIndex + 1);
-}
-
-function onCreated(edits: Record<string, any>) {
-	if (!creating.value) return;
-
-	const { list, collection, index } = creating.value;
-	blocks.insert(list, collection, edits, index);
-	creating.value = null;
-}
-
-function onOutlineReorder(list: ListData, rows: string[]) {
-	editingLayer.value?.sendRowOrder({ key: list.key, rows });
-	reorder(list, rows);
-}
-
-function onOutlineHover(list: ListData | null, row: string | null) {
-	editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
-}
 
 function resetBlocks() {
 	cancelPaletteDrag?.();
