@@ -13,6 +13,7 @@ import VIcon from '@/components/v-icon/v-icon.vue';
 import VMenu from '@/components/v-menu.vue';
 import { useClipboard } from '@/composables/use-clipboard';
 import { COLLAB_PARTS, CollabFieldContext } from '@/composables/use-collab';
+import { FORM_FIELD } from '@/composables/use-relation-m2o';
 import type { ContentVersionMaybeNew } from '@/types/versions';
 import { isFieldCollectionInactive } from '@/utils/collection-status';
 import { formatFieldFunction } from '@/utils/format-field-function';
@@ -69,6 +70,11 @@ const collectionInactive = computed(() => isFieldCollectionInactive(props.field)
 const { focusedBy, onFieldUnset, onFieldUpdate, onBlur, onFocus } = props.collabFieldContext;
 
 const { partMode, takePatch } = useCollabParts();
+
+provide(
+	FORM_FIELD,
+	computed(() => props.field),
+);
 
 const isDisabled = computed(() => {
 	if (props.disabled) return true;
