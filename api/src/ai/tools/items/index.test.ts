@@ -750,6 +750,25 @@ describe('items tool', () => {
 						},
 					);
 
+					test.each(['create', 'delete'] as const)('refuses to %s the versioned page itself', async (action) => {
+						const args =
+							action === 'create'
+								? { action, collection: 'pages', data: { title: 'AI' } }
+								: { action, collection: 'pages', keys: [1] };
+
+						await expect(
+							items.handler({
+								args: args as any,
+								schema: nestedSchema,
+								accountability: mockAccountability,
+								context: unknownPage('draft'),
+							}),
+						).rejects.toThrow('DRAFT_PAGE_UNKNOWN');
+
+						expect(mockItemsService.createMany).not.toHaveBeenCalled();
+						expect(mockItemsService.deleteMany).not.toHaveBeenCalled();
+					});
+
 					test('still reads', async () => {
 						await items.handler({
 							args: { action: 'read', collection: 'block_cards' },
