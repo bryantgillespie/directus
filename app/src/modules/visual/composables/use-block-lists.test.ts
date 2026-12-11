@@ -294,7 +294,9 @@ describe('lists behind a to-one link', () => {
 		await blocks.insert(blocks.lists.value[1]!, 'block_button', { label: 'Second' }, 1);
 
 		const named = savedGroup(0);
-		expect(named).toEqual({ id: expect.any(String), ...delta.blocks.update[0]!.item.button_group });
+		expect(named.id).toEqual(expect.any(String));
+		// Its button gets an id too, so the outline lists it and the new one goes after it
+		expect(named.buttons.create).toEqual([{ id: expect.any(String), label: 'FromContent', sort: 1 }]);
 		expect(savedGroup(1).id).toBe(named.id);
 		expect(savedGroup(1).buttons.create).toEqual([expect.objectContaining({ label: 'Second' })]);
 	});
@@ -329,49 +331,80 @@ describe('lists behind a to-one link', () => {
 		});
 	});
 
-	it('gives a duplicated block its own copy of the group and its buttons', async () => {
-		const fields: Record<string, string[]> = {
-			block_hero: ['id', 'headline', 'button_group'],
-			block_button_group: ['id', 'buttons'],
-			block_button: ['id', 'sort', 'label', 'button_group'],
-		};
+	describe('duplicating a block', () => {
+		beforeEach(() => {
+			const fields: Record<string, string[]> = {
+				block_hero: ['id', 'headline', 'button_group'],
+				block_button_group: ['id', 'buttons'],
+				block_button: ['id', 'sort', 'label', 'button_group'],
+			};
 
-		vi.mocked(useFieldsStore().getFieldsForCollection).mockImplementation((collection) =>
-			(fields[collection] ?? []).map(
-				(field) => ({ collection, field, type: 'string', schema: { is_primary_key: field === 'id' } }) as any,
-			),
-		);
+			vi.mocked(useFieldsStore().getFieldsForCollection).mockImplementation((collection) =>
+				(fields[collection] ?? []).map(
+					(field) => ({ collection, field, type: 'string', schema: { is_primary_key: field === 'id' } }) as any,
+				),
+			);
 
-		db['pages/P'] = {
-			id: 'P',
-			blocks: [
-				{
-					id: 'J',
-					sort: 1,
-					collection: 'block_hero',
-					item: {
-						id: 'H',
-						headline: 'Hi',
-						button_group: { id: 'G', buttons: [{ id: 'b1', sort: 1, label: 'Go', button_group: 'G' }] },
+			db['pages/P'] = {
+				id: 'P',
+				blocks: [
+					{
+						id: 'J',
+						sort: 1,
+						collection: 'block_hero',
+						item: {
+							id: 'H',
+							headline: 'Hi',
+							button_group: { id: 'G', buttons: [{ id: 'b1', sort: 1, label: 'Go', button_group: 'G' }] },
+						},
 					},
+				],
+			};
+
+			db['block_button_group/OTHER'] = {
+				id: 'OTHER',
+				buttons: [{ id: 'o1', sort: 1, label: 'Other', button_group: 'OTHER' }],
+			};
+		});
+
+		async function duplicateHero() {
+			const blocks = await setup([pageList, buttonsList()]);
+
+			await blocks.duplicate(blocks.lists.value[0]!, 'J');
+
+			const save = saves.find(({ url }) => url === '/versions/v1/save')!;
+			return save.payload['blocks'].create[0].item;
+		}
+
+		it('gives the copy its own group and buttons', async () => {
+			const copy = await duplicateHero();
+
+			expect(copy.headline).toBe('Hi');
+			expect(copy.button_group.id).toEqual(expect.any(String));
+			expect(copy.button_group.id).not.toBe('G');
+
+			expect(copy.button_group.buttons.create).toEqual([{ id: expect.any(String), sort: 1, label: 'Go' }]);
+
+			expect(copy.button_group.buttons.create[0].id).not.toBe('b1');
+		});
+
+		it.each([
+			['by id', 'OTHER'],
+			['as an object', { id: 'OTHER' }],
+		])('copies the group the draft relinks to, named %s', async (_, link) => {
+			delta = {
+				blocks: {
+					create: [],
+					update: [{ id: 'J', collection: 'block_hero', item: { id: 'H', button_group: link } }],
+					delete: [],
 				},
-			],
-		};
+			};
 
-		const blocks = await setup([pageList, buttonsList()]);
+			const copy = await duplicateHero();
 
-		await blocks.duplicate(blocks.lists.value[0]!, 'J');
-
-		const save = saves.find(({ url }) => url === '/versions/v1/save')!;
-		const copy = save.payload['blocks'].create[0].item;
-
-		expect(copy.headline).toBe('Hi');
-		expect(copy.button_group.id).toEqual(expect.any(String));
-		expect(copy.button_group.id).not.toBe('G');
-
-		expect(copy.button_group.buttons.create).toEqual([{ id: expect.any(String), sort: 1, label: 'Go' }]);
-
-		expect(copy.button_group.buttons.create[0].id).not.toBe('b1');
+			expect(copy.button_group.id).not.toBe('OTHER');
+			expect(copy.button_group.buttons.create).toEqual([{ id: expect.any(String), sort: 1, label: 'Other' }]);
+		});
 	});
 
 	it("isn't on the page until the row it hangs off is known", async () => {

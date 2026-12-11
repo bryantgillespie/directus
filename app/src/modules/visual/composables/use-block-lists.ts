@@ -871,7 +871,8 @@ export function useBlockLists({
 			const item = schema.type === 'm2a' ? match?.[schema.junctionField!] : match;
 			if (!isPlainObject(item)) return;
 
-			const copy = toCreate(info.collection, item, DUPLICATE_DEPTH, omit);
+			const expanded = await expandLinks(info.collection, item, DUPLICATE_DEPTH);
+			const copy = toCreate(info.collection, expanded, DUPLICATE_DEPTH, omit);
 			await insert(list, info.collection, copy, list.rows.indexOf(row) + 1);
 		} catch (error) {
 			unexpectedError(error);
@@ -965,6 +966,47 @@ export function useBlockLists({
 
 			return [[relation.field, related]];
 		});
+	}
+
+	/**
+	 * Reads in full the linked items a copy owns that the draft names only by id, or relinks to another
+	 * item, e.g. a hero the draft points at another button group: the read only has the published group.
+	 */
+	async function expandLinks(
+		collection: string,
+		item: Record<string, any>,
+		depth: number,
+		path: string[] = [],
+	): Promise<Record<string, any>> {
+		const result = { ...item };
+
+		if (depth > 1) {
+			for (const field of getO2MFields(collection)) {
+				const child = getO2M(collection, field)!.collection;
+				const expand = (row: unknown) => (isPlainObject(row) ? expandLinks(child, row as any, depth - 1, path) : row);
+				const value = result[field];
+
+				if (Array.isArray(value)) result[field] = await Promise.all(value.map(expand));
+				else if (isChange(value)) result[field] = { ...value, create: await Promise.all(value.create.map(expand)) };
+			}
+		}
+
+		for (const [field, related] of getOwnedLinks(collection, path)) {
+			let value = result[field];
+			const linkedPath = [...path, collection];
+			const id = isPlainObject(value) ? value[getPrimaryKey(related)] : value;
+			const partial = !isPlainObject(value) || getListFields(related).some((list) => !Array.isArray(value[list]));
+
+			if (id != null && partial) {
+				const published = (await readPublished(related, id, true, getCopyFields(related, depth + 1, linkedPath))) ?? {};
+
+				value = isPlainObject(value) ? mergeItem(related, published, value) : published;
+			}
+
+			if (isPlainObject(value)) result[field] = await expandLinks(related, value, depth + 1, linkedPath);
+		}
+
+		return result;
 	}
 
 	/** Turns a read item into a create payload with new ids, copying its O2M children and owned links instead of sharing them */
@@ -1199,7 +1241,8 @@ export function useBlockLists({
 				if (resolved?.unnamed) {
 					// Named first, in a save of its own: the draft replaces a linked item without an id whole
 					if (!isUuid) throw new LinkWithoutIdError();
-					const withKey = withNewId(target.collection, resolved.unnamed);
+					// Its rows get ids too, so they show (and place) like any row the draft created
+					const withKey = withNewIds(target.collection, withNewId(target.collection, resolved.unnamed));
 					await writeChange(target, chain.slice(0, index + 1), key, null, withKey);
 					linked = withKey[getPrimaryKey(target.collection)];
 				}
@@ -1349,11 +1392,20 @@ export function useBlockLists({
 				? (incoming[m2o.meta.one_collection_field] ?? base[m2o.meta.one_collection_field])
 				: m2o?.related_collection;
 
-			result[field] =
-				related && isPlainObject(current) && isPlainObject(value) ? mergeItem(related, current, value) : value;
+			// As the server does: a draft that links another item (or a new one) replaces the published one
+			result[field] = related && isSameItem(related, current, value) ? mergeItem(related, current, value) : value;
 		}
 
 		return result;
+	}
+
+	function isSameItem(collection: string, current: unknown, value: unknown) {
+		if (!isPlainObject(current) || !isPlainObject(value)) return false;
+
+		const primaryKey = getPrimaryKey(collection);
+		const before = (current as Record<string, any>)[primaryKey];
+		const after = (value as Record<string, any>)[primaryKey];
+		return before != null && after != null && String(before) === String(after);
 	}
 
 	/** Published rows (or their ids) with a draft's change applied: deletes dropped, updates merged, creates added */
