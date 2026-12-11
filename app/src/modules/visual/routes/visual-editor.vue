@@ -28,6 +28,7 @@ import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import BlockPalette from '@/modules/visual/components/block-palette.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
+import NewPageButton from '@/modules/visual/components/new-page-button.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
@@ -698,6 +699,8 @@ function useVersionSelection() {
 				>
 					<VIcon name="edit" outline />
 				</LivePreviewHeaderButton>
+
+				<NewPageButton :site-urls="urls" @created="(url) => onSelectUrl(url, dynamicUrl ?? url)" />
 			</template>
 
 			<template #append-url>
