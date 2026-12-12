@@ -646,7 +646,7 @@ export class CollabHandler {
 			});
 
 		if (message.field && message.field !== ITEM_FOCUS) {
-			await this.checkFieldsAccess(client, room, getFocusField(message.field), 'focus on');
+			await this.checkFieldsAccess(client, room, message.field, 'focus on');
 		}
 
 		if (!(await room.focus(client, message.field ?? null))) {
@@ -700,9 +700,11 @@ export class CollabHandler {
 		const fieldsArray = Array.isArray(fields) ? fields : [fields];
 
 		for (const field of fieldsArray) {
-			const fieldExists = !!schema.collections[room.collection]?.fields[field];
+			const root = getFocusField(field);
+			const definition = schema.collections[room.collection]?.fields[root];
+			const fieldExists = definition && (field === root || definition.type === 'json');
 
-			if (!fieldExists || (allowedFields && !isFieldAllowed(allowedFields, field))) {
+			if (!fieldExists || (allowedFields && !isFieldAllowed(allowedFields, root))) {
 				throw new ForbiddenError({
 					reason: `No permission to ${errorAction} field ${field} or field does not exist`,
 				});

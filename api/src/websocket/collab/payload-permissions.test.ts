@@ -10,6 +10,7 @@ const schema = new SchemaBuilder()
 	.collection('articles', (c) => {
 		c.field('id').id();
 		c.field('title').string();
+		c.field('blocks').json();
 		c.field('status').string();
 		c.field('author').m2o('authors');
 		c.field('field1').string();
@@ -160,4 +161,15 @@ test('only shares fields a recipient can create on a draft-only block', async ()
 			itemId: 1,
 		}),
 	).toEqual({ title: 'New' });
+});
+
+test('checks JSON paths against their root without rewriting their names', async () => {
+	const paths = { 'blocks.a.title': 'New', 'blocks.b.buttons.c.label': 'Go' };
+	vi.mocked(verifyPermissions).mockResolvedValue(['blocks']);
+	await validateChanges(paths, 'articles', 1, mockContext);
+	expect(await sanitizePayload(paths, 'articles', { ...mockContext, itemId: 1 })).toEqual(paths);
+	await expect(validateChanges({ 'title.a.text': 'No' }, 'articles', 1, mockContext)).rejects.toThrow();
+	vi.mocked(verifyPermissions).mockResolvedValue(['title']);
+	await expect(validateChanges(paths, 'articles', 1, mockContext)).rejects.toThrow();
+	expect(await sanitizePayload(paths, 'articles', mockContext)).toEqual({});
 });

@@ -1613,6 +1613,31 @@ describe('versioned room', () => {
 		);
 	});
 
+	test('clears only JSON paths saved in the draft', async () => {
+		const version = randomUUID();
+		const uid = getRoomHash('coll', 1, version);
+		const room = new Room(uid, 'coll', 1, version, {}, mockMessenger);
+		await room.ensureInitialized();
+		await room.join(mockWebSocketClient({ uid: 'abc' }));
+		mockData.set(`${uid}:changes`, { 'blocks.a.title': 'Saved', 'blocks.b.title': 'Typing' });
+		vi.mocked(getService).mockReturnValue({
+			readOne: async () => ({
+				delta: {
+					blocks: [
+						{ id: 'a', title: 'Saved' },
+						{ id: 'b', title: 'Old' },
+					],
+				},
+			}),
+		} as any);
+		await room.onUpdateHandler({ keys: [version] });
+		expect(mockData.get(`${uid}:changes`)).toEqual({ 'blocks.b.title': 'Typing' });
+		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
+			'abc',
+			expect.objectContaining({ action: 'discard', fields: ['blocks.a.title'] }),
+		);
+	});
+
 	test('preserves changes not in delta for versioned rooms', async () => {
 		const clientA = mockWebSocketClient({ uid: 'abc' });
 		const item = getTestItem();

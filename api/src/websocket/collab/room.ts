@@ -260,11 +260,27 @@ export class Room {
 					return item ? await service.readOne(item) : await service.readSingleton({});
 				})();
 
+				const savedPaths: string[] = [];
 				const clients = await this.store(async (store) => {
 					let changes = await store.get('changes');
 
 					changes = Object.fromEntries(
 						Object.entries(changes).filter(([key, value]) => {
+							if (key.includes('.')) {
+								const [root, ...steps] = key.split('.');
+								let saved = result[root!];
+								if (saved === undefined && this.version) return true;
+
+								for (let index = 0; index < steps.length; index += 2) {
+									const row = Array.isArray(saved) && saved.find((entry) => String(entry?.id) === steps[index]);
+									saved = row?.[steps[index + 1]!];
+								}
+
+								if (saved !== undefined && !isEqual(value, saved)) return true;
+								savedPaths.push(key);
+								return false;
+							}
+
 							// Always clear relational fields after save to prevent duplicate creation
 							if (isDetailedUpdateSyntax(value)) return false;
 
@@ -297,6 +313,12 @@ export class Room {
 				});
 
 				for (const client of clients) {
+					if (savedPaths.length) {
+						const allowed = await this.visibleFields(client, schema, getDatabase());
+						const fields = savedPaths.filter((path) => allowed && isFieldAllowed(allowed, getFocusField(path)));
+						if (fields.length) this.send(client.uid, { action: ACTION.SERVER.DISCARD, fields });
+					}
+
 					this.send(client.uid, {
 						action: ACTION.SERVER.SAVE,
 					});
@@ -685,7 +707,7 @@ export class Room {
 
 			const allowedFields = await this.visibleFields(client, schema, knex);
 
-			if (field && allowedFields !== null && !isFieldAllowed(allowedFields, field)) continue;
+			if (field && allowedFields !== null && !isFieldAllowed(allowedFields, getFocusField(field))) continue;
 
 			this.send(client.uid, {
 				action: ACTION.SERVER.DISCARD,

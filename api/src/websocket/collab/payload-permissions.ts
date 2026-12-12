@@ -1,5 +1,5 @@
 import { ForbiddenError, InvalidPayloadError } from '@directus/errors';
-import type { Accountability, PrimaryKey, SchemaOverview } from '@directus/types';
+import { type Accountability, getFocusField, type PrimaryKey, type SchemaOverview } from '@directus/types';
 import { deepMapWithSchema, isDetailedUpdateSyntax } from '@directus/utils';
 import type { Knex } from 'knex';
 import { verifyPermissions } from './verify-permissions.js';
@@ -193,8 +193,33 @@ async function processPermissions(
 			mapPrimaryKeys: true,
 			processAsync: true,
 			iterateOnly: direction === 'inbound', // Validation only needs to check permissions, not rebuild the payload
-			onUnknownField: (entry) => {
+			onUnknownField: async (entry, { object }) => {
 				const [key] = entry;
+
+				if (object === payload && typeof key === 'string' && key.includes('.')) {
+					const root = getFocusField(key);
+					const field = schema.collections[collection]?.fields[root];
+					const parts = key.split('.');
+
+					if (field?.type === 'json' && parts.length >= 3 && parts.length % 2 === 1 && parts.every(Boolean)) {
+						const create = context.draftCreated || (direction === 'inbound' && itemId == null);
+						const allowed = await getPermissions(
+							collection,
+							create ? null : (itemId ?? null),
+							create ? 'create' : direction === 'inbound' ? 'update' : 'read',
+						);
+						const sensitive = field.special?.some(
+							(flag) => flag === 'conceal' || flag === 'hash' || flag === 'encrypt',
+						);
+
+						if (allowed && (allowed.includes('*') || allowed.includes(root)) && (direction === 'inbound' || !sensitive))
+							return entry;
+					}
+
+					if (direction === 'inbound')
+						throw new ForbiddenError({ reason: `No permission to update field ${key} or field does not exist` });
+					return undefined;
+				}
 
 				// Allow Directus internal metadata keys like $type
 				if (String(key).startsWith('$')) return entry;
