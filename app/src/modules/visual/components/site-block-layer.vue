@@ -2,20 +2,25 @@
 import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { computed, provide, ref, toRef, useTemplateRef, watch } from 'vue';
+import { useAiStore } from '@/ai/stores/use-ai';
 import VDrawer from '@/components/v-drawer.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
-import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
+import BuilderLeftPanel from '@/modules/visual/components/builder-left-panel.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
+import { useBuilderTabs } from '@/modules/visual/composables/use-builder-tabs';
+import { usePaletteDrag } from '@/modules/visual/composables/use-palette-drag';
 import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
+import { useServerStore } from '@/stores/server';
 import OverlayItem from '@/views/private/components/overlay-item.vue';
 
 /**
  * The live preview's editing layer with the visual editor's block controls: moving, duplicating, removing and
  * editing a page's blocks on the site, saved through the page's draft. A block's fields open in a drawer, or with
- * `panels` (the full-width preview) the page's outline and the selected block's fields sit beside the site.
+ * `panels` (the full-width preview) the visual editor's own panels sit beside the site: block palette, outline and
+ * AI on the left, the selected block's or the page's fields on the right.
  */
 const props = defineProps<{
 	frameSrc: string;
@@ -70,9 +75,25 @@ watch(target, (value) => {
 	if (!value) drawerOpen.value = false;
 });
 
-const { creating, creatingActive } = site;
+const { creating, creatingActive, fieldsTarget } = site;
 
+const serverStore = useServerStore();
+const aiStore = useAiStore();
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
+
+const builderTabs = useBuilderTabs({ hasBlocks, aiEnabled: computed(() => !!serverStore.info.ai_enabled) });
+
+const { paletteDrag, onPaletteTarget, onPaletteDrop, onPaletteDragStart } = usePaletteDrag({
+	blocks,
+	editingLayer,
+	dropNewBlock: site.dropNewBlock,
+});
+
+// The item page keeps its assistant in its sidebar, so the AI tab opens it there
+function openAssistant() {
+	aiStore.chatOpen = true;
+	aiStore.focusInput();
+}
 </script>
 
 <template>
@@ -93,6 +114,9 @@ const hasBlocks = computed(() => blocks.lists.value.length > 0);
 		@remove-row="site.onSiteRemoveRow"
 		@duplicate-row="site.onSiteDuplicateRow"
 		@row-to-context="site.onSiteRowToContext"
+		@site-load="site.onSiteLoad"
+		@palette-target="onPaletteTarget"
+		@palette-drop="onPaletteDrop"
 		@inline-edit="site.onSiteInlineEdit"
 		@saved="(data) => emit('saved', data)"
 		@switch-version="(key, onSwitched) => emit('switchVersion', key, onSwitched)"
@@ -100,50 +124,40 @@ const hasBlocks = computed(() => blocks.lists.value.length > 0);
 
 	<template v-if="panels">
 		<Teleport v-if="hasBlocks" :to="panels.start">
-			<div class="panel">
-				<div class="panel-title">{{ $t('visual_editor_outline') }}</div>
-				<div class="panel-content">
-					<BlockOutline
-						:lists="blocks.lists.value"
-						:row-info="blocks.rowInfo.value"
-						:selected="blocks.selected.value"
-						:saving="blocks.saving.value"
-						:get-creatable-collections="blocks.getCreatableCollections"
-						:get-list-label="blocks.getListLabel"
-						:get-rows="blocks.getRows"
-						@select="site.onSelectRow"
-						@reorder="site.onOutlineReorder"
-						@remove="site.onRemoveRequest"
-						@duplicate="blocks.duplicate"
-						@hover="site.onOutlineHover"
-						@add="site.onAdd"
-					/>
-				</div>
-			</div>
+			<BuilderLeftPanel
+				:tabs="builderTabs"
+				:blocks
+				:palette-drag="paletteDrag"
+				:on-ai-tab="openAssistant"
+				@add="site.onAdd"
+				@palette-drag-start="onPaletteDragStart"
+				@select="site.onSelectRow"
+				@reorder="site.onOutlineReorder"
+				@remove="site.onRemoveRequest"
+				@duplicate="blocks.duplicate"
+				@hover="site.onOutlineHover"
+			/>
 		</Teleport>
 
 		<Teleport v-if="hasBlocks" :to="panels.end">
-			<div class="panel">
-				<BlockFields
-					v-if="target"
-					:key="blocks.draftGone.value"
-					:collection="target.collection"
-					:primary-key="target.primaryKey"
-					:title="target.title"
-					:parent-title="target.parentTitle"
-					:hidden-fields="target.hiddenFields"
-					:field-definitions="target.json?.fields"
-					:icon="target.json?.icon"
-					:saving="blocks.saving.value"
-					:saved-item="blocks.savedItem.value"
-					:collab="false"
-					:read="target.read"
-					:save="target.save"
-					@preview="(changes) => site.onFieldsPreview(target!, changes)"
-					@back="target.back"
-				/>
-				<p v-else class="panel-hint">{{ $t('visual_editor_select_block_hint') }}</p>
-			</div>
+			<BlockFields
+				v-if="fieldsTarget"
+				:key="blocks.draftGone.value"
+				:collection="fieldsTarget.collection"
+				:primary-key="fieldsTarget.primaryKey"
+				:title="fieldsTarget.title"
+				:parent-title="fieldsTarget.parentTitle"
+				:hidden-fields="fieldsTarget.hiddenFields"
+				:field-definitions="fieldsTarget.json?.fields"
+				:icon="fieldsTarget.json?.icon"
+				:saving="blocks.saving.value"
+				:saved-item="blocks.savedItem.value"
+				:collab="false"
+				:read="fieldsTarget.read"
+				:save="fieldsTarget.save"
+				@preview="(changes) => site.onFieldsPreview(fieldsTarget!, changes)"
+				@back="fieldsTarget.back"
+			/>
 		</Teleport>
 	</template>
 
@@ -196,29 +210,5 @@ const hasBlocks = computed(() => blocks.lists.value.length > 0);
 .drawer-content {
 	padding: var(--content-padding);
 	padding-block-start: 0;
-}
-
-.panel {
-	display: flex;
-	flex-direction: column;
-	block-size: 100%;
-	overflow-y: auto;
-}
-
-.panel-title {
-	padding: 0.75rem var(--sidebar-section-content-padding);
-	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
-	font-weight: 600;
-}
-
-.panel-content {
-	flex: 1;
-	overflow-y: auto;
-	padding: var(--sidebar-section-content-padding);
-}
-
-.panel-hint {
-	padding: var(--sidebar-section-content-padding);
-	color: var(--theme--foreground-subdued);
 }
 </style>

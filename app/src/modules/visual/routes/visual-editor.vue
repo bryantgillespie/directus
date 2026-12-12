@@ -2,7 +2,6 @@
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
-import type { PaletteTargetData, RowRef } from '@directus/visual-editing/types';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
 import { isNil, uniqBy } from 'lodash-es';
@@ -24,26 +23,27 @@ import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
 import BlockCollab from '@/modules/visual/components/block-collab.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
-import BlockOutline from '@/modules/visual/components/block-outline.vue';
-import BlockPalette from '@/modules/visual/components/block-palette.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
+import BuilderLeftPanel from '@/modules/visual/components/builder-left-panel.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import NewPageButton from '@/modules/visual/components/new-page-button.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
+import { useBuilderTabs } from '@/modules/visual/composables/use-builder-tabs';
+import { usePaletteDrag } from '@/modules/visual/composables/use-palette-drag';
 import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
 import { useVisualEditorUrls } from '@/modules/visual/composables/use-visual-editor-urls';
 import type { NavigationData } from '@/modules/visual/types';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, extractVersion, matchesTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
-import { useCollectionsStore } from '@/stores/collections';
 import { useNotificationsStore } from '@/stores/notifications';
 import { useServerStore } from '@/stores/server';
 import { getVersionDisplayName } from '@/utils/get-version-display-name';
 import { unexpectedError } from '@/utils/unexpected-error';
 import CollabIndicatorHeader from '@/views/private/components/collab/CollabIndicatorHeader.vue';
 import LivePreviewHeaderButton from '@/views/private/components/live-preview-header-button.vue';
+import LivePreviewHeaderPill from '@/views/private/components/live-preview-header-pill.vue';
 import LivePreview from '@/views/private/components/live-preview.vue';
 import ModuleBar from '@/views/private/components/module-bar.vue';
 import NotificationDialogs from '@/views/private/components/notification-dialogs.vue';
@@ -60,7 +60,6 @@ const { dynamicUrl, invalidUrl } = defineProps<{
 const { t } = useI18n();
 const router = useRouter();
 const serverStore = useServerStore();
-const collectionsStore = useCollectionsStore();
 const notificationsStore = useNotificationsStore();
 const breakpoints = useBreakpoints(BREAKPOINTS);
 const isMobile = breakpoints.smallerOrEqual('sm');
@@ -69,17 +68,6 @@ useHead({ title: t('visual_editor') });
 
 const moduleBarOpen = ref(true);
 const showEditableElements = ref(false);
-
-type LeftTab = 'blocks' | 'outline' | 'ai';
-
-const LEFT_PANEL_DEFAULT_WIDTH = 280;
-const LEFT_PANEL_MIN_WIDTH = 220;
-const LEFT_PANEL_MAX_WIDTH = 520;
-
-const chosenLeftTab = ref<LeftTab | null>(null);
-const hoveredTab = ref<LeftTab | null>(null);
-const leftCollapsed = useLocalStorage('visual-editor-left-panel-collapsed', false);
-const leftWidth = useLocalStorage('visual-editor-left-panel-width', LEFT_PANEL_DEFAULT_WIDTH);
 
 const { sidebarSize, sidebarCollapsed, splitterCollapsed, mobileDrawerOpen, aiButtonHovering } = useAiSidebar(isMobile);
 
@@ -107,8 +95,6 @@ provide(BLOCK_TYPE_INFO, blocks.getTypeInfo);
 
 const {
 	rootList,
-	selectedList,
-	blockTarget,
 	removing,
 	removeDialogActive,
 	removingLabel,
@@ -124,6 +110,7 @@ const {
 	onSiteInlineEdit,
 	editInPanel,
 	onFieldsPreview: previewFields,
+	onSiteLoad: resendFieldsPreview,
 	sendPreview,
 	creating,
 	creatingActive,
@@ -132,6 +119,7 @@ const {
 	onCreated,
 	onOutlineReorder,
 	onOutlineHover,
+	fieldsTarget,
 } = useSiteBlocks({
 	blocks,
 	editingLayer,
@@ -155,107 +143,9 @@ watch(blocks.linkWithoutId, () =>
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
 const hasSidebar = computed(() => serverStore.info.ai_enabled || hasBlocks.value);
 
-const leftTabs = computed(() => {
-	const tabs: { value: LeftTab; icon: string; label: string }[] = [];
-
-	if (hasBlocks.value) {
-		tabs.push({ value: 'blocks', icon: 'add_box', label: t('visual_editor_blocks') });
-		tabs.push({ value: 'outline', icon: 'account_tree', label: t('visual_editor_outline') });
-	}
-
-	if (serverStore.info.ai_enabled) tabs.push({ value: 'ai', icon: 'magic_button', label: t('ai_assistant') });
-
-	return tabs;
-});
-
-const leftTab = computed(() => {
-	const available = leftTabs.value.map((tab) => tab.value);
-	if (chosenLeftTab.value && available.includes(chosenLeftTab.value)) return chosenLeftTab.value;
-	return available[0] === 'blocks' ? 'outline' : (available[0] ?? null);
-});
-
-/** Captures the pointer so the drag keeps going over the site's frame */
-function onLeftResizeStart(event: PointerEvent) {
-	if (event.button !== 0) return;
-
-	const handle = event.currentTarget as HTMLElement;
-	const startX = event.clientX;
-	const startWidth = leftWidth.value;
-	handle.setPointerCapture(event.pointerId);
-
-	const onMove = (moveEvent: PointerEvent) => {
-		const width = startWidth + moveEvent.clientX - startX;
-		leftWidth.value = Math.round(Math.min(LEFT_PANEL_MAX_WIDTH, Math.max(LEFT_PANEL_MIN_WIDTH, width)));
-	};
-
-	const onEnd = () => {
-		handle.removeEventListener('pointermove', onMove);
-		handle.removeEventListener('lostpointercapture', onEnd);
-	};
-
-	handle.addEventListener('pointermove', onMove);
-	handle.addEventListener('lostpointercapture', onEnd);
-}
-
-/** The AI button on a block's toolbar: the block joins the assistant's context, so the assistant is shown */
-function onRowToContext(data: RowRef) {
-	onSiteRowToContext(data);
-
-	if (isMobile.value) {
-		mobileDrawerOpen.value = true;
-	} else {
-		chosenLeftTab.value = 'ai';
-		leftCollapsed.value = false;
-	}
-}
-
-function toggleLeftTab(tab: LeftTab) {
-	if (!leftCollapsed.value && leftTab.value === tab) {
-		leftCollapsed.value = true;
-		return;
-	}
-
-	chosenLeftTab.value = tab;
-	leftCollapsed.value = false;
-}
+const builderTabs = useBuilderTabs({ hasBlocks, aiEnabled: computed(() => !!serverStore.info.ai_enabled) });
 
 // Joined first so the array only changes when the fields do, not on every lists message
-const pageListFieldsKey = computed(() => {
-	const root = rootList.value;
-	if (!root) return '';
-
-	return blocks.lists.value
-		.filter((list) => list.collection === root.collection && list.item === root.item)
-		.map((list) => list.field)
-		.join(',');
-});
-
-const pageListFields = computed(() => (pageListFieldsKey.value ? pageListFieldsKey.value.split(',') : []));
-
-/** What the fields panel edits: the selected block, or the page when nothing is selected */
-const fieldsTarget = computed(() => {
-	const selected = blocks.selected.value;
-	const list = selectedList.value;
-
-	// A selected block whose label hasn't loaded yet shows nothing, not the page
-	if (selected && list) return blockTarget.value;
-
-	const root = rootList.value;
-	if (!root) return null;
-
-	return {
-		collection: root.collection,
-		primaryKey: root.item,
-		title: dynamicDisplay.value ?? collectionsStore.getCollection(root.collection)?.name ?? root.collection,
-		parentTitle: null,
-		// The outline already covers the page's block lists
-		hiddenFields: pageListFields.value,
-		json: null,
-		read: () => blocks.readItem(root),
-		save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
-		back: () => {},
-	};
-});
 
 const aiContextStore = useAiContextStore();
 
@@ -404,107 +294,23 @@ function onFieldsPreview(changes: Record<string, any>) {
 	if (fieldsTarget.value) previewFields(fieldsTarget.value, changes);
 }
 
+function onSiteLoad() {
+	presence.resendPreviews();
+	resendFieldsPreview();
+}
+
 function onOtherPageSaved() {
 	if (otherPageRoom.value?.published) presence.onSaved();
 }
 
-const paletteDrag = ref<{ label: string; x: number; y: number } | null>(null);
-let paletteTarget: PaletteTargetData = null;
-
-/** Sites from before the release got its own answer only report the spot as it changes */
-const PALETTE_DROP_TIMEOUT = 300;
-let paletteDropWaiter: ((target: PaletteTargetData) => void) | null = null;
-
-function onPaletteTarget(target: PaletteTargetData) {
-	paletteTarget = target;
-}
-
-function onPaletteDrop(target: PaletteTargetData) {
-	paletteDropWaiter?.(target);
-}
-
-function waitForPaletteDrop() {
-	return new Promise<PaletteTargetData>((resolve) => {
-		const timeout = setTimeout(() => done(paletteTarget), PALETTE_DROP_TIMEOUT);
-
-		const done = (target: PaletteTargetData) => {
-			clearTimeout(timeout);
-			paletteDropWaiter = null;
-			resolve(target);
-		};
-
-		paletteDropWaiter = done;
-	});
-}
-
-function onPaletteDragStart(collection: string, event: PointerEvent) {
-	const keys = blocks.lists.value
-		.filter((list) => blocks.getCreatableCollections(list).includes(collection))
-		.map((list) => list.key);
-
-	paletteTarget = null;
-	paletteDrag.value = { label: blocks.getTypeInfo(collection)?.name ?? collection, x: 0, y: 0 };
-
-	let latest: { x: number; y: number } | null = null;
-	let frame: number | null = null;
-
-	// One ghost update and one message per frame, however fast the pointer reports
-	const flush = () => {
-		frame = null;
-		if (!latest || !paletteDrag.value) return;
-
-		paletteDrag.value = { ...paletteDrag.value, ...latest };
-		// Off the site there's nowhere to drop, whatever the site last reported
-		if (!editingLayer.value?.sendPaletteDrag({ ...latest, keys })) paletteTarget = null;
-	};
-
-	const onMove = (moveEvent: PointerEvent) => {
-		latest = { x: moveEvent.clientX, y: moveEvent.clientY };
-		frame ??= requestAnimationFrame(flush);
-	};
-
-	const onKeyDown = (keyEvent: KeyboardEvent) => {
-		if (keyEvent.key === 'Escape') finish(false);
-	};
-
-	const onCancel = () => finish(false);
-
-	const finish = async (commit: boolean) => {
-		if (frame !== null) cancelAnimationFrame(frame);
-		frame = null;
-
-		window.removeEventListener('pointermove', onMove);
-		window.removeEventListener('pointerup', onUp);
-		window.removeEventListener('pointercancel', onCancel);
-		window.removeEventListener('keydown', onKeyDown);
-		cancelPaletteDrag = null;
-		paletteDrag.value = null;
-
-		// The spot the site last reported is for an earlier position, so the release asks for its own
-		const overSite = commit && !!latest && !!editingLayer.value?.sendPaletteDrag({ ...latest, keys, drop: true });
-		const target = overSite ? await waitForPaletteDrop() : null;
-		editingLayer.value?.sendPaletteDrag(null);
-
-		const list = target && blocks.lists.value.find((candidate) => candidate.key === target.key);
-		if (target && list) dropNewBlock(list, collection, target.index);
-	};
-
-	const onUp = () => finish(true);
-
-	window.addEventListener('pointermove', onMove);
-	window.addEventListener('pointerup', onUp);
-	window.addEventListener('pointercancel', onCancel);
-	window.addEventListener('keydown', onKeyDown);
-	cancelPaletteDrag = onCancel;
-	onMove(event);
-}
-
-let cancelPaletteDrag: (() => void) | null = null;
-
-onBeforeUnmount(() => cancelPaletteDrag?.());
+const { paletteDrag, onPaletteTarget, onPaletteDrop, onPaletteDragStart, cancelPaletteDrag } = usePaletteDrag({
+	blocks,
+	editingLayer,
+	dropNewBlock,
+});
 
 function resetBlocks() {
-	cancelPaletteDrag?.();
+	cancelPaletteDrag();
 	blocks.siteLists.value = [];
 	blocks.selected.value = null;
 	blocks.pendingSelect.value = null;
@@ -600,8 +406,7 @@ function useAiSidebar(isMobile: ComputedRef<boolean>) {
 		if (isMobile.value) {
 			mobileDrawerOpen.value = true;
 		} else {
-			chosenLeftTab.value = 'ai';
-			leftCollapsed.value = false;
+			builderTabs.open('ai');
 		}
 	});
 
@@ -704,13 +509,13 @@ function useVersionSelection() {
 					<VIcon :name="moduleBarOpen ? 'left_panel_close' : 'left_panel_open'" outline />
 				</LivePreviewHeaderButton>
 
-				<LivePreviewHeaderButton
+				<LivePreviewHeaderPill
 					v-tooltip.bottom.end="$t('toggle_editable_elements')"
+					icon="edit"
+					:label="$t('visual_editor_edit_toggle')"
 					:active="showEditableElements"
 					@click="showEditableElements = !showEditableElements"
-				>
-					<VIcon name="edit" outline />
-				</LivePreviewHeaderButton>
+				/>
 
 				<NewPageButton :site-urls="urls" @created="(url) => onSelectUrl(url, dynamicUrl ?? url)" />
 			</template>
@@ -784,8 +589,8 @@ function useVersionSelection() {
 					v-if="serverStore.info.ai_enabled"
 					ref="ai-button"
 					v-tooltip.bottom.start="$t('ai_assistant')"
-					:active="isMobile ? mobileDrawerOpen : !leftCollapsed && leftTab === 'ai'"
-					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : toggleLeftTab('ai')"
+					:active="isMobile ? mobileDrawerOpen : builderTabs.isOpen('ai')"
+					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : builderTabs.toggle('ai')"
 				>
 					<AiMagicButton class="ai-magic-button" :animate="aiButtonHovering" />
 				</LivePreviewHeaderButton>
@@ -801,69 +606,22 @@ function useVersionSelection() {
 			</template>
 
 			<template v-if="hasSidebar && !isMobile" #start-sidebar>
-				<nav class="rail">
-					<button
-						v-for="tab in leftTabs"
-						:key="tab.value"
-						v-tooltip.right="tab.label"
-						type="button"
-						class="rail-button"
-						:class="{ active: !leftCollapsed && leftTab === tab.value }"
-						@click="toggleLeftTab(tab.value)"
-						@mouseenter="hoveredTab = tab.value"
-						@mouseleave="hoveredTab = null"
-					>
-						<AiMagicButton v-if="tab.value === 'ai'" class="ai-magic-button" :animate="hoveredTab === 'ai'" />
-						<VIcon v-else :name="tab.icon" outline />
-					</button>
-				</nav>
-
-				<div v-show="!leftCollapsed" class="left-panel" :style="{ inlineSize: `${leftWidth}px` }">
-					<template v-if="leftTab === 'blocks' || leftTab === 'outline'">
-						<div class="panel-title">{{ leftTabs.find((tab) => tab.value === leftTab)?.label }}</div>
-
-						<div class="panel-content">
-							<BlockPalette
-								v-if="leftTab === 'blocks'"
-								:lists="blocks.lists.value"
-								:selected="blocks.selected.value"
-								:row-info="blocks.rowInfo.value"
-								:saving="blocks.saving.value"
-								:get-creatable-collections="blocks.getCreatableCollections"
-								:get-list-label="blocks.getListLabel"
-								@add="onAdd"
-								@drag-start="onPaletteDragStart"
-							/>
-
-							<BlockOutline
-								v-else
-								:lists="blocks.lists.value"
-								:row-info="blocks.rowInfo.value"
-								:selected="blocks.selected.value"
-								:saving="blocks.saving.value"
-								:get-creatable-collections="blocks.getCreatableCollections"
-								:get-list-label="blocks.getListLabel"
-								:get-rows="blocks.getRows"
-								@select="onSelectRow"
-								@reorder="onOutlineReorder"
-								@remove="onRemoveRequest"
-								@duplicate="blocks.duplicate"
-								@hover="onOutlineHover"
-								@add="onAdd"
-							/>
-						</div>
+				<BuilderLeftPanel
+					:tabs="builderTabs"
+					:blocks
+					:palette-drag="paletteDrag"
+					@add="onAdd"
+					@palette-drag-start="onPaletteDragStart"
+					@select="onSelectRow"
+					@reorder="onOutlineReorder"
+					@remove="onRemoveRequest"
+					@duplicate="blocks.duplicate"
+					@hover="onOutlineHover"
+				>
+					<template #ai>
+						<div id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
 					</template>
-
-					<div v-show="leftTab === 'ai'" id="ve-sidebar-desktop-outlet" class="sidebar-outlet" />
-
-					<div
-						class="left-resize"
-						role="separator"
-						aria-orientation="vertical"
-						@pointerdown="onLeftResizeStart"
-						@dblclick="leftWidth = LEFT_PANEL_DEFAULT_WIDTH"
-					/>
-				</div>
+				</BuilderLeftPanel>
 			</template>
 
 			<template v-if="hasSidebar" #sidebar>
@@ -908,10 +666,10 @@ function useVersionSelection() {
 					@move-row="onSiteMoveRow"
 					@remove-row="onSiteRemoveRow"
 					@duplicate-row="onSiteDuplicateRow"
-					@row-to-context="onRowToContext"
+					@row-to-context="onSiteRowToContext"
 					@inline-edit="(data) => presence.trackCommit(data, onSiteInlineEdit(data))"
 					@inline-input="presence.onInlineInput"
-					@site-load="presence.resendPreviews"
+					@site-load="onSiteLoad"
 					@palette-target="onPaletteTarget"
 					@palette-drop="onPaletteDrop"
 					@switch-version="onSwitchVersion"
@@ -933,14 +691,6 @@ function useVersionSelection() {
 		>
 			<div id="ve-sidebar-mobile-outlet" class="sidebar-outlet" />
 		</PrivateViewDrawer>
-
-		<div
-			v-if="paletteDrag"
-			class="palette-ghost"
-			:style="{ transform: `translate(${paletteDrag.x + 12}px, ${paletteDrag.y + 12}px)` }"
-		>
-			{{ paletteDrag.label }}
-		</div>
 
 		<BlockRemoveDialog v-model="removeDialogActive" :label="removingLabel" @confirm="confirmRemove" />
 
@@ -977,102 +727,6 @@ function useVersionSelection() {
 
 .sidebar-border {
 	border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
-}
-
-.palette-ghost {
-	position: fixed;
-	inset-block-start: 0;
-	inset-inline-start: 0;
-	z-index: 1000;
-	padding: 0.375rem 0.625rem;
-	border-radius: var(--theme--border-radius);
-	background-color: #172940;
-	color: #fff;
-	font-size: 0.75rem;
-	font-weight: 600;
-	white-space: nowrap;
-	pointer-events: none;
-	box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
-}
-
-.rail {
-	display: flex;
-	flex-direction: column;
-	flex-shrink: 0;
-	gap: 0.25rem;
-	padding: 0.5rem 0.375rem;
-	background-color: var(--theme--sidebar--background);
-	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
-}
-
-.rail-button {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	inline-size: 2.25rem;
-	block-size: 2.25rem;
-	border-radius: var(--theme--border-radius);
-	color: var(--theme--foreground-subdued);
-	cursor: pointer;
-
-	&:hover {
-		color: var(--theme--foreground);
-		background-color: var(--theme--background-normal);
-	}
-
-	&.active {
-		color: var(--theme--primary);
-		background-color: var(--theme--primary-background);
-	}
-}
-
-.left-panel {
-	position: relative;
-	display: flex;
-	flex-direction: column;
-	flex-shrink: 0;
-	background-color: var(--theme--sidebar--background);
-	font-family: var(--theme--sidebar--font-family);
-	border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
-}
-
-.left-resize {
-	position: absolute;
-	inset-block: 0;
-	inset-inline-end: -0.25rem;
-	z-index: 8;
-	inline-size: 0.5rem;
-	cursor: col-resize;
-	touch-action: none;
-
-	&::after {
-		content: '';
-		position: absolute;
-		inset-block: 0;
-		inset-inline-start: calc(0.25rem - var(--drag-handle-width) / 2);
-		inline-size: var(--drag-handle-width);
-		background: var(--theme--primary);
-		opacity: 0;
-		transition: opacity var(--fast) var(--transition);
-	}
-
-	&:hover::after,
-	&:active::after {
-		opacity: 1;
-		transition-delay: var(--medium);
-	}
-}
-
-.panel-title {
-	padding: 0.75rem var(--sidebar-section-content-padding);
-	border-block-end: var(--theme--border-width) solid var(--theme--border-color-subdued);
-	font-weight: 600;
-}
-
-.panel-content {
-	flex: 1;
-	overflow-y: auto;
-	padding: var(--sidebar-section-content-padding);
 }
 
 .ai-magic-button {

@@ -1364,8 +1364,10 @@ function useAutoSwitchToDraft() {
 					:is-full-width="livePreviewFullWidth"
 					:blocks-can-use-draft="previewShowsDraft"
 					:before-block-write="saveEditsBeforeBlockWrite"
+					can-build
 					@new-window="livePreviewMode = 'popup'"
 					@exit-full-width="livePreviewFullWidth = false"
+					@full-width="livePreviewFullWidth = true"
 					@saved="refresh"
 					@blocks-saved="onBlocksSaved"
 				>

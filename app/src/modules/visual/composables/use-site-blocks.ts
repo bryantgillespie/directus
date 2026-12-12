@@ -88,6 +88,43 @@ export function useSiteBlocks({
 		};
 	});
 
+	const pageListFieldsKey = computed(() => {
+		const root = rootList.value;
+		if (!root) return '';
+
+		return blocks.lists.value
+			.filter((list) => list.collection === root.collection && list.item === root.item)
+			.map((list) => list.field)
+			.join(',');
+	});
+
+	const pageListFields = computed(() => (pageListFieldsKey.value ? pageListFieldsKey.value.split(',') : []));
+
+	/** What the fields panel edits: the selected block, or the page when nothing is selected */
+	const fieldsTarget = computed(() => {
+		const selected = blocks.selected.value;
+		const list = selectedList.value;
+
+		// A selected block whose label hasn't loaded yet shows nothing, not the page
+		if (selected && list) return blockTarget.value;
+
+		const root = rootList.value;
+		if (!root) return null;
+
+		return {
+			collection: root.collection,
+			primaryKey: root.item,
+			title: pageTitle.value ?? collectionsStore.getCollection(root.collection)?.name ?? root.collection,
+			parentTitle: null,
+			// The outline already covers the page's block lists
+			hiddenFields: pageListFields.value,
+			json: null,
+			read: () => blocks.readItem(root),
+			save: (edits: Record<string, any>) => blocks.updateItem(root, edits),
+			back: () => {},
+		};
+	});
+
 	useBlockAiTools({ blocks, reorder });
 
 	/** A new block with required fields to fill in first, shown in a create form */
@@ -127,6 +164,8 @@ export function useSiteBlocks({
 		editingLayer.value?.sendDraftRows(blocks.draftRows.value);
 	});
 
+	let lastPreview: { target: Parameters<typeof onFieldsPreview>[0]; changes: Record<string, any> } | null = null;
+
 	return {
 		rootList,
 		selectedList,
@@ -148,6 +187,7 @@ export function useSiteBlocks({
 		onSiteInlineEdit,
 		editInPanel,
 		onFieldsPreview,
+		onSiteLoad,
 		sendPreview,
 		creating,
 		creatingActive,
@@ -156,6 +196,7 @@ export function useSiteBlocks({
 		onCreated,
 		onOutlineReorder,
 		onOutlineHover,
+		fieldsTarget,
 	};
 
 	function onSiteLists(lists: ListData[]) {
@@ -430,6 +471,12 @@ export function useSiteBlocks({
 		editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
 	}
 
+	/** A reloaded site, e.g. on the draft it just moved to, shows the unsaved changes again */
+	function onSiteLoad() {
+		if (lastPreview && Object.keys(lastPreview.changes).length > 0)
+			onFieldsPreview(lastPreview.target, lastPreview.changes);
+	}
+
 	/** Unsaved changes in a block's or the page's fields, shown on the site as they're typed */
 	function onFieldsPreview(
 		target: {
@@ -439,6 +486,12 @@ export function useSiteBlocks({
 		},
 		changes: Record<string, any>,
 	) {
+		lastPreview = { target, changes };
+
+		// The first change moves the page to its draft, where the save goes, so the site shows what's being edited.
+		// The form keeps the typing; the reloaded site gets it again (see onSiteLoad).
+		if (Object.keys(changes).length > 0) blocks.startDraft();
+
 		if (target.json) {
 			const { list, fields } = target.json;
 			const prefix = `${list.field}.${target.primaryKey}.`;

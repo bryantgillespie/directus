@@ -7,6 +7,7 @@ import { computed, type CSSProperties, nextTick, onMounted, ref, useSlots, watch
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LivePreviewHeaderButton from './live-preview-header-button.vue';
+import LivePreviewHeaderPill from './live-preview-header-pill.vue';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import VInfo from '@/components/v-info.vue';
 import VListItemContent from '@/components/v-list-item-content.vue';
@@ -46,6 +47,8 @@ const {
 	sidebarCollapsed = true,
 	sidebarDisabled = false,
 	devicePresets = false,
+	canBuild = false,
+	centered = false,
 	blocksCanUseDraft = false,
 	beforeBlockWrite,
 } = defineProps<{
@@ -69,6 +72,8 @@ const {
 	sidebarDisabled?: boolean;
 	/** Mobile, tablet, and desktop buttons with an "Auto" zoom that fits the site to the available space */
 	devicePresets?: boolean;
+	/** Shows the builder button, which asks for the full-width preview (see `full-width`) */
+	canBuild?: boolean;
 	/** Whether the previewed URL can show the draft, so block edits on the published page move to it */
 	blocksCanUseDraft?: boolean;
 	/** Runs before each block edit made on the site is saved, e.g. to save the item form's edits first */
@@ -80,6 +85,8 @@ const emit = defineEmits<{
 	selectUrl: [newUrl: string, oldUrl: string];
 	saved: [data: { collection: string; primaryKey: string | number }];
 	'exit-full-width': [];
+	/** The builder button: the preview takes the whole page */
+	'full-width': [];
 	'update:sidebarSize': [size: number];
 	'update:sidebarCollapsed': [collapsed: boolean];
 	/** A block edit made on the site was saved into the page's draft */
@@ -139,6 +146,10 @@ const builder = computed(
 		livePreviewSize.width.value >= BUILDER_MIN_WIDTH,
 );
 
+// The builder looks like the visual editor, device sizes and all
+const presets = computed(() => devicePresets || builder.value);
+const isCentered = computed(() => centered || builder.value);
+
 const builderStartEl = ref<HTMLElement>();
 const builderEndEl = ref<HTMLElement>();
 
@@ -155,7 +166,7 @@ const AUTO_ZOOM_PADDING = 48;
 const { zoomModel, zoomItems, zoomLabel, selectDevice } = useDevicePresets();
 
 /** Device presets lay the site out centered and filling the canvas height, at whatever zoom is picked */
-const fitToCanvas = computed(() => devicePresets && !!width.value);
+const fitToCanvas = computed(() => presets.value && !!width.value);
 
 const iframeViewStyle = computed(() => {
 	const style: CSSProperties = {};
@@ -222,10 +233,19 @@ const fullscreen = computed(() => {
 function useDevicePresets() {
 	const autoZoom = ref(false);
 
-	if (devicePresets) {
-		width.value = 1280;
-		autoZoom.value = true;
-	}
+	// Turned on and off with the builder too, which starts at desktop size and goes back to filling the pane
+	watch(
+		presets,
+		(on) => {
+			if (on && width.value === undefined) {
+				width.value = 1280;
+				autoZoom.value = true;
+			} else if (!on) {
+				selectDevice(undefined);
+			}
+		},
+		{ immediate: true },
+	);
 
 	/**
 	 * Auto scales the chosen device width down to fit. At any zoom the height stretches to fill the space,
@@ -452,7 +472,7 @@ function useUrls() {
 			fullscreen,
 			'full-width': isFullWidth,
 			'header-expanded': headerExpanded,
-			'device-presets': devicePresets,
+			'device-presets': presets,
 		}"
 	>
 		<div class="header">
@@ -460,7 +480,7 @@ function useUrls() {
 				<slot name="prepend-header" />
 
 				<LivePreviewHeaderButton
-					v-if="isFullWidth"
+					v-if="isFullWidth && !builder"
 					v-tooltip.bottom.end="t('live_preview.exit_full_width')"
 					active
 					@click="emit('exit-full-width')"
@@ -496,14 +516,23 @@ function useUrls() {
 					</VList>
 				</VMenu>
 
-				<LivePreviewHeaderButton
+				<LivePreviewHeaderPill
+					v-if="canBuild && visualEditingEnabled && !overlayProvided"
+					v-tooltip.bottom.end="isFullWidth ? t('live_preview.exit_full_width') : t('visual_editor_build_tooltip')"
+					:icon="isFullWidth ? 'close_fullscreen' : 'dashboard_customize'"
+					:label="isFullWidth ? t('visual_editor_exit_builder') : t('visual_editor_build')"
+					:active="isFullWidth"
+					@click="isFullWidth ? emit('exit-full-width') : emit('full-width')"
+				/>
+
+				<LivePreviewHeaderPill
 					v-if="visualEditingEnabled"
 					v-tooltip.bottom.end="$t('toggle_editable_elements')"
+					icon="edit"
+					:label="t('visual_editor_edit_toggle')"
 					:active="showEditableElements"
 					@click="showEditableElements = !showEditableElements"
-				>
-					<VIcon name="edit" outline />
-				</LivePreviewHeaderButton>
+				/>
 
 				<LivePreviewHeaderButton
 					v-if="!hideRefreshButton"
@@ -515,7 +544,7 @@ function useUrls() {
 					<VIcon v-else name="refresh" />
 				</LivePreviewHeaderButton>
 
-				<div v-if="centered" class="spacer" />
+				<div v-if="isCentered" class="spacer" />
 
 				<VMenu
 					v-if="urls.length"
@@ -523,7 +552,7 @@ function useUrls() {
 					:class="{ disabled: singleUrlSubdued, clickable: multipleUrls }"
 					:disabled="!multipleUrls"
 					show-arrow
-					:placement="centered ? 'bottom' : 'bottom-start'"
+					:placement="isCentered ? 'bottom' : 'bottom-start'"
 				>
 					<template #activator="{ toggle }">
 						<component
@@ -557,7 +586,7 @@ function useUrls() {
 
 			<div class="spacer" />
 
-			<div v-if="devicePresets && frameSrc && !invalidUrl" class="device-presets">
+			<div v-if="presets && frameSrc && !invalidUrl" class="device-presets">
 				<LivePreviewHeaderButton
 					v-for="device in devices"
 					:key="device.width"
@@ -611,7 +640,7 @@ function useUrls() {
 				</VSelect>
 			</div>
 			<LivePreviewHeaderButton
-				v-if="!devicePresets"
+				v-if="!presets"
 				v-tooltip.bottom.start="$t('live_preview.change_size')"
 				:active="!fullscreen"
 				:disabled="!frameSrc || invalidUrl"
@@ -890,29 +919,26 @@ function useUrls() {
 			min-inline-size: 0;
 			block-size: 100%;
 		}
-
-		// The page fills the space between the panels, with nothing around it
-		.builder-panel.start:has(> *) ~ .container .iframe-view {
-			padding: 0;
-		}
 	}
 
+	// The visual editor's own panels, put here by the block layer (see SiteBlockLayer)
 	.builder-panel {
+		display: flex;
 		flex-shrink: 0;
-		background-color: var(--theme--sidebar--background);
-		font-family: var(--theme--sidebar--font-family);
 
 		&:not(:has(> *)) {
 			display: none;
 		}
 
-		&.start {
-			inline-size: 260px;
-			border-inline-end: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
-		}
-
 		&.end {
-			inline-size: 320px;
+			inline-size: 333px;
+
+			> * {
+				flex: 1;
+				min-inline-size: 0;
+			}
+
+			background-color: var(--theme--sidebar--background);
 			border-inline-start: var(--theme--sidebar--border-width) solid var(--theme--sidebar--border-color);
 		}
 	}

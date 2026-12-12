@@ -164,7 +164,10 @@ export function useBlockLists({
 		() => goneDrafts.clear(),
 	);
 
+	let startingDraft: Promise<void> | null = null;
+
 	return {
+		startDraft,
 		siteLists: lists,
 		lists: supportedLists,
 		selected,
@@ -1611,6 +1614,15 @@ export function useBlockLists({
 		if (!isVersioned(collection)) return null;
 		if (version.value) return version.value.key;
 		return canUseDraft.value ? VERSION_KEY_DRAFT : null;
+	}
+
+	/** Editing starts on a versioned page's published view: the page moves to its draft before anything is saved */
+	function startDraft() {
+		const root = lists.value.find((list) => !list.parent);
+		if (version.value || !canUseDraft.value || !root || !isVersioned(root.collection)) return Promise.resolve();
+
+		startingDraft ??= switchToDraft().finally(() => (startingDraft = null));
+		return startingDraft;
 	}
 
 	/** The first edit on a published view lands in the draft, then the page switches to show it */
