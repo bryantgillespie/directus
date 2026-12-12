@@ -32,6 +32,7 @@ export class DirectusFrame {
 	private static SINGLETON: DirectusFrame | undefined;
 	private static readonly ERROR_PARENT_NOT_FOUND = 'Error sending message to Directus in parent frame:';
 
+	private pageLoad?: string;
 	private origin: string | null = null;
 	private confirmed = false;
 	private aiEnabled = false;
@@ -88,12 +89,13 @@ export class DirectusFrame {
 		}
 	}
 
-	/** Tells the editor which page load this is; sites call apply() on every render, and each one connects */
-	private static readonly PAGE_LOAD = crypto.randomUUID();
-
 	connect(origin: string) {
+		if (this.confirmed && this.origin === origin) return true;
+
+		this.confirmed = false;
 		this.origin = origin;
-		return this.send('connect', { pageLoad: DirectusFrame.PAGE_LOAD });
+		this.pageLoad ??= crypto.randomUUID();
+		return this.send('connect', { pageLoad: this.pageLoad });
 	}
 
 	receive(event: MessageEvent) {

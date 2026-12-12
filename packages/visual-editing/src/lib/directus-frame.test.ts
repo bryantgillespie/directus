@@ -51,6 +51,14 @@ describe('DirectusFrame', () => {
 	});
 
 	describe('connect()', () => {
+		it('reuses the confirmed connection on repeated renders', () => {
+			const frame = new DirectusFrame();
+			frame.connect(ORIGIN);
+			frame.receive(makeEvent(ORIGIN, 'confirm', {}));
+			for (let i = 0; i < 100; i++) expect(frame.connect(ORIGIN)).toBe(true);
+			expect(postMessageSpy).toHaveBeenCalledOnce();
+		});
+
 		it('stores origin and sends connect action to parent', () => {
 			const frame = new DirectusFrame();
 			const result = frame.connect(ORIGIN);
