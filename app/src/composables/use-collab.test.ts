@@ -982,7 +982,7 @@ describe('useCollab', () => {
 		});
 	});
 
-	test('rejoins if self is kicked', async () => {
+	test.each([false, true])('rejoins after a kick only while mounted (unmounted=%s)', async (unmounted) => {
 		useCollab(collection, item, version, initialValues, edits, getItem);
 		emitWebSocketOpen();
 		await nextTick();
@@ -1010,9 +1010,13 @@ describe('useCollab', () => {
 			connection: 'conn-self',
 		});
 
-		vi.advanceTimersByTime(2000); // Wait for rejoin timeout
+		if (unmounted) (globalThis as any)._onBeforeUnmount();
 
-		expect(mockSDK.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: ACTION.CLIENT.JOIN }));
+		vi.advanceTimersByTime(2000);
+
+		expect(mockSDK.sendMessage).toHaveBeenCalledTimes(unmounted ? 0 : 1);
+		if (!unmounted)
+			expect(mockSDK.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ action: ACTION.CLIENT.JOIN }));
 	});
 
 	test('update context function sends update all', async () => {

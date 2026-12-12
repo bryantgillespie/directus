@@ -237,6 +237,7 @@ export function useCollab(
 	const roomId = ref<string | null>(null);
 	const connectionId = ref<ClientID | null>(null);
 	let joining = false;
+	let rejoinTimer: ReturnType<typeof setTimeout> | undefined;
 	const users = ref<CollabUser[]>([]);
 	const focused = ref<Record<ClientID, string>>({});
 	const collidingLocalChanges = ref<Item | undefined>();
@@ -365,6 +366,7 @@ export function useCollab(
 	}, 10);
 
 	function leave() {
+		clearTimeout(rejoinTimer);
 		join.cancel();
 		joining = false;
 
@@ -646,7 +648,7 @@ export function useCollab(
 			joining = false;
 			releaseRoom();
 
-			setTimeout(join, Math.random() * 1000 + 500);
+			rejoinTimer = setTimeout(join, Math.random() * 1000 + 500);
 		}
 	}
 
