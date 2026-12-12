@@ -1,8 +1,10 @@
 export class PageManager {
+	private static debounceId: ReturnType<typeof setTimeout> | undefined;
 	private static navigationInitialized = false;
 	private static timeoutId: ReturnType<typeof setTimeout> | null = null;
 
 	static stop() {
+		clearTimeout(PageManager.debounceId);
 		if (PageManager.timeoutId) clearTimeout(PageManager.timeoutId);
 		PageManager.timeoutId = null;
 		PageManager.navigationInitialized = false;
@@ -13,12 +15,6 @@ export class PageManager {
 
 		let lastUrl = '';
 		let lastTitle = '';
-		let debounceId: ReturnType<typeof setTimeout>;
-
-		const debounce = (debounceFunction: () => void) => {
-			clearTimeout(debounceId);
-			debounceId = setTimeout(debounceFunction, 100);
-		};
 
 		const observeNavigation = () => {
 			const url = window.location.href;
@@ -26,7 +22,8 @@ export class PageManager {
 			const changesDetected = lastUrl !== url || lastTitle !== title;
 
 			if (changesDetected) {
-				debounce(() => callback({ url, title }));
+				clearTimeout(PageManager.debounceId);
+				PageManager.debounceId = setTimeout(() => callback({ url, title }), 100);
 				lastUrl = url;
 				lastTitle = title;
 			}

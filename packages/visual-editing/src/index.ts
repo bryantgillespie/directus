@@ -30,8 +30,9 @@ export async function apply({
 	const connected = directusFrame.connect(directusUrl);
 	if (!connected) return;
 
+	const generation = interactionGeneration;
 	const confirmed = await directusFrame.receiveConfirm();
-	if (!confirmed) return;
+	if (!confirmed || generation !== interactionGeneration) return;
 
 	let url = window.location.href;
 

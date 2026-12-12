@@ -21,6 +21,14 @@ describe('PageManager', () => {
 	});
 
 	describe('onNavigation', () => {
+		it('cancels queued navigation when stopped', () => {
+			const callback = vi.fn();
+			PageManager.onNavigation(callback);
+			PageManager.stop();
+			vi.advanceTimersByTime(200);
+			expect(callback).not.toHaveBeenCalled();
+		});
+
 		it('rejects a second onNavigation call and never invokes the second callback', async () => {
 			const callback1 = vi.fn();
 			const callback2 = vi.fn();

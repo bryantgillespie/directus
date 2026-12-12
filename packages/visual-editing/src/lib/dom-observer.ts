@@ -3,20 +3,19 @@
  * stay in sync after the site's framework re-renders.
  */
 export class DomObserver {
+	private static timeoutId: ReturnType<typeof setTimeout> | undefined;
 	private static observer: MutationObserver | null = null;
 
 	static start(onChange: () => void) {
 		if (DomObserver.observer) return;
 
-		let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
 		// Throttled rather than debounced, so a site that never stops changing (carousels, tickers) still
 		// gets synced. The global overlay lives outside <body>, so its own updates don't trigger this.
 		DomObserver.observer = new MutationObserver((records) => {
-			if (timeoutId || !records.some(DomObserver.isRelevant)) return;
+			if (DomObserver.timeoutId !== undefined || !records.some(DomObserver.isRelevant)) return;
 
-			timeoutId = setTimeout(() => {
-				timeoutId = null;
+			DomObserver.timeoutId = setTimeout(() => {
+				DomObserver.timeoutId = undefined;
 				onChange();
 			}, 50);
 		});
@@ -46,6 +45,8 @@ export class DomObserver {
 	}
 
 	static stop() {
+		clearTimeout(DomObserver.timeoutId);
+		DomObserver.timeoutId = undefined;
 		DomObserver.observer?.disconnect();
 		DomObserver.observer = null;
 	}

@@ -189,6 +189,27 @@ describe('apply()', () => {
 });
 
 describe('remove()', () => {
+	it('ignores confirmation of an apply removed while connecting', async () => {
+		const pending = apply({ directusUrl: 'https://directus.example.com' });
+		remove();
+		expect(await pending).toBeUndefined();
+	});
+
+	it('cancels a pending DOM sync before it can register fields again', async () => {
+		vi.useFakeTimers();
+
+		try {
+			await apply({ directusUrl: 'https://directus.example.com' });
+			const element = createEditableElement();
+			await vi.advanceTimersByTimeAsync(10);
+			remove();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(EditableStore.getItem(element)).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('removes all editable elements and their overlays', async () => {
 		createEditableElement({ collection: 'articles', item: 1 });
 		createEditableElement({ collection: 'pages', item: 2 });
