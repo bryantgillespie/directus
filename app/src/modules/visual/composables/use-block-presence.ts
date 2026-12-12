@@ -1,10 +1,11 @@
 import type { ClientID } from '@directus/types';
 import { ITEM_FOCUS } from '@directus/types';
 import type { InlineInputData, PresenceData, PresenceUser } from '@directus/visual-editing/types';
-import { debounce, type DebouncedFunc, isEqual, uniqBy } from 'lodash-es';
+import { isEqual, uniqBy } from 'lodash-es';
 import { computed, type ComputedRef, onBeforeUnmount, reactive, shallowRef, watch } from 'vue';
 import api from '@/api';
 import type { CollabContext, CollabUser } from '@/composables/use-collab';
+import { useSaveRefresh } from '@/composables/use-save-refresh';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { useFieldsStore } from '@/stores/fields';
 import { userName } from '@/utils/user-name';
@@ -138,19 +139,22 @@ export function useBlockPresence({
 
 	// Waits out our own saves and any outline drag (Sortable marks the dragged row), so neither gets the
 	// lists swapped out from under it. The site holds it during its own drags and inline edits.
-	const refresh: DebouncedFunc<() => void> = debounce(() => {
-		if (blocks.saving.value || document.querySelector('.sortable-chosen')) return refresh();
+	const { schedule: refresh } = useSaveRefresh(() => {
+		clearTimeout(echoTimer);
+
+		if (blocks.saving.value || document.querySelector('.sortable-chosen')) {
+			echoTimer = setTimeout(refresh, 100);
+			return;
+		}
 
 		const echoWait = ownSaveEnd + ECHO_DELAY - Date.now();
-		clearTimeout(echoTimer);
 		if (echoWait > 0) return void (echoTimer = setTimeout(refresh, echoWait));
 
 		refreshCanvas();
-	}, 100);
+	});
 
 	// A save landing as the editor closes shouldn't refresh lists that are gone
 	onBeforeUnmount(() => {
-		refresh.cancel();
 		clearTimeout(echoTimer);
 	});
 
