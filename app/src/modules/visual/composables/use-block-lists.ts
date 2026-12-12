@@ -1108,18 +1108,29 @@ export function useBlockLists({
 		return save(list, async () => ({ create: [], update: [], delete: [row] }));
 	}
 
-	async function insert(list: ListData, collection: string, edits: Record<string, any>, index: number) {
+	/** `select: false` leaves the selection and the site's scroll alone, e.g. for blocks the AI assistant adds */
+	async function insert(
+		list: ListData,
+		collection: string,
+		edits: Record<string, any>,
+		index: number,
+		{ select = true }: { select?: boolean } = {},
+	) {
 		const schema = getSchema(list)!;
 		const visible = [...list.rows];
+
+		const selectNew = () => {
+			if (select) pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
+		};
 
 		if (schema.type === 'json') {
 			const type = getJsonType(collection);
 			if (!type) return false;
 
 			const entry = { ...edits, id: edits['id'] ?? uuid(), ...(type.type ? { type: type.type } : {}) };
-			pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
+			selectNew();
 			const ok = await saveJson(list, { create: [{ ...entry, sort: index + 1 }] });
-			if (!ok) pendingSelect.value = null;
+			if (!ok && select) pendingSelect.value = null;
 			return ok;
 		}
 
@@ -1130,7 +1141,7 @@ export function useBlockLists({
 				? withNewId(schema.rowCollection, { [schema.collectionField!]: collection, [schema.junctionField!]: item })
 				: item;
 
-		pendingSelect.value = { key: list.key, index, count: visible.length + 1 };
+		selectNew();
 
 		const ok = await save(list, async (context) => {
 			const order = await withHiddenRows(list, visible, context);
@@ -1148,11 +1159,11 @@ export function useBlockLists({
 			};
 		});
 
-		if (!ok) pendingSelect.value = null;
+		if (!ok && select) pendingSelect.value = null;
 		return ok;
 	}
 
-	async function duplicate(list: ListData, row: string) {
+	async function duplicate(list: ListData, row: string, options: { select?: boolean } = {}) {
 		const schema = getSchema(list)!;
 		const info = rowInfo.value[rowKey(list, row)];
 		const key = rowKey(list, row);
@@ -1163,7 +1174,7 @@ export function useBlockLists({
 		try {
 			if (schema.type === 'json') {
 				const entry = getJsonEntries(list).find((candidate) => String(candidate['id']) === row);
-				if (entry) await insert(list, info.collection, copyBlock(entry as any), list.rows.indexOf(row) + 1);
+				if (entry) await insert(list, info.collection, copyBlock(entry as any), list.rows.indexOf(row) + 1, options);
 				return;
 			}
 
@@ -1185,7 +1196,7 @@ export function useBlockLists({
 
 			const expanded = await expandLinks(info.collection, item, DUPLICATE_DEPTH);
 			const copy = toCreate(info.collection, expanded, DUPLICATE_DEPTH, omit);
-			await insert(list, info.collection, copy, list.rows.indexOf(row) + 1);
+			await insert(list, info.collection, copy, list.rows.indexOf(row) + 1, options);
 		} catch (error) {
 			unexpectedError(error);
 		} finally {

@@ -107,7 +107,8 @@ export function useBlockAiTools({
 
 				const rows = blocks.getRows(list);
 				const index = Math.min(position ?? rows.length, rows.length);
-				const ok = await blocks.insert(list, type, edits, index);
+				// Your view stays put; the assistant says what it changed
+				const ok = await blocks.insert(list, type, edits, index, { select: false });
 				const ignored = Object.keys(values ?? {}).filter((field) => !known.has(field));
 
 				return ok
@@ -152,7 +153,7 @@ export function useBlockAiTools({
 			}
 
 			if (action === 'duplicate') {
-				await blocks.duplicate(list, block);
+				await blocks.duplicate(list, block, { select: false });
 				return { result: 'Duplicated the block; the copy is right after it.' };
 			}
 

@@ -38,6 +38,9 @@ function setup() {
 		getJsonType: () => null,
 		readRow: vi.fn(async () => ({ id: 'b', headline: 'Draft only', eyebrow: 'Eyebrow', secret: 'x' })),
 		updateRow: vi.fn(async () => true),
+		insert: vi.fn(async () => true),
+		duplicate: vi.fn(async () => {}),
+		getStarterValues: () => ({}),
 	};
 
 	useBlockAiTools({ blocks: blocks as any, reorder: vi.fn() });
@@ -94,5 +97,18 @@ describe('edit-page-blocks update', () => {
 		});
 
 		expect(blocks.updateRow).not.toHaveBeenCalled();
+	});
+});
+
+describe('edit-page-blocks add and duplicate', () => {
+	test("leave the editor's selection and scroll alone", async () => {
+		const blocks = setup();
+		const edit = tools.get('edit-page-blocks')!;
+
+		await edit.execute({ action: 'add', list: list.key, type: 'block_hero', values: { headline: 'New' } });
+		await edit.execute({ action: 'duplicate', list: list.key, block: 'row-1' });
+
+		expect(blocks.insert).toHaveBeenCalledWith(list, 'block_hero', { headline: 'New' }, 2, { select: false });
+		expect(blocks.duplicate).toHaveBeenCalledWith(list, 'row-1', { select: false });
 	});
 });
