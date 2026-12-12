@@ -560,7 +560,8 @@ export function useBlockLists({
 	async function refreshAll(panel?: { collection: string; primaryKey: PrimaryKey } | null) {
 		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
-		for (const list of lists.value) {
+		for (const list of supportedLists.value) {
+			if (isJsonList(list)) continue;
 			for (const row of getRows(list)) staleRows.add(rowKey(list, row));
 		}
 
@@ -654,7 +655,7 @@ export function useBlockLists({
 		// A draft may have been created since (e.g. by the classic edit popover), so misses are checked again
 		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
-		const fetched: Record<string, RowInfo> = getJsonRowInfo();
+		const fetched: Record<string, RowInfo> = {};
 
 		await Promise.all(
 			pending.map(async ({ list, rows }) => {
@@ -670,9 +671,6 @@ export function useBlockLists({
 						const item = schema.type === 'm2a' ? row[schema.junctionField!] : row;
 						const itemPrimaryKey = getPrimaryKey(collection);
 
-						// A later fetch of the same row has the newer label
-						if (rowInfoRequests.get(rowKey(list, id)) !== seq) continue;
-
 						fetched[rowKey(list, id)] = {
 							collection,
 							item: isPlainObject(item) ? item[itemPrimaryKey] : item,
@@ -685,11 +683,22 @@ export function useBlockLists({
 			}),
 		);
 
+		// Another refresh can finish while this one waits for its slowest list.
+		for (const { list, rows } of pending) {
+			for (const row of rows) {
+				const key = rowKey(list, row);
+				if (rowInfoRequests.get(key) === seq) rowInfoRequests.delete(key);
+				else delete fetched[key];
+			}
+		}
+
 		// Merged against the lists as they are now, since they may have changed while this was in flight
 		const onPage = new Set(supportedLists.value.flatMap((list) => getRows(list).map((row) => rowKey(list, row))));
 
+		for (const key of staleRows) if (!onPage.has(key)) staleRows.delete(key);
+
 		const next = Object.fromEntries(
-			Object.entries({ ...rowInfo.value, ...fetched }).filter(([key]) => onPage.has(key)),
+			Object.entries({ ...rowInfo.value, ...fetched, ...getJsonRowInfo() }).filter(([key]) => onPage.has(key)),
 		);
 
 		const changed = JSON.stringify(next) !== JSON.stringify(rowInfo.value);

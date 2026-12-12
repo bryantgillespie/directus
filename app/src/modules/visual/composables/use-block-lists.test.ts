@@ -487,3 +487,29 @@ describe('lists behind a to-one link', () => {
 		});
 	});
 });
+
+it('keeps newer labels when an earlier refresh is waiting for another list', async () => {
+	const blocks = await setup([pageList, buttonsList({ item: 'G' })], { versioned: false });
+	const read = vi.mocked(api.get).getMockImplementation()!;
+	const slow = Promise.withResolvers<void>();
+	let delayed = false;
+
+	vi.mocked(api.get).mockImplementation(async (url, options) => {
+		if (!delayed && url === '/items/block_button_group/G') {
+			delayed = true;
+			await slow.promise;
+		}
+
+		return read(url, options);
+	});
+
+	const earlier = blocks.refreshAll();
+	await settle();
+	expect(delayed).toBe(true);
+	db['pages/P']!.blocks[0].item.headline = 'Updated';
+	await blocks.refreshAll();
+	expect(blocks.rowInfo.value['page:J']?.label).toBe('Updated');
+	slow.resolve();
+	await earlier;
+	expect(blocks.rowInfo.value['page:J']?.label).toBe('Updated');
+});
