@@ -14,6 +14,8 @@ import { RectTracker } from './lib/rect-tracker.ts';
 import { ScrollMemory } from './lib/scroll-memory.ts';
 import type { CheckFieldAccessData, EditableElementOptions, EditConfig, ListConfig } from './lib/types/index.ts';
 
+export { withPreviews } from './lib/with-previews.ts';
+
 export async function apply({
 	directusUrl,
 	elements = undefined,

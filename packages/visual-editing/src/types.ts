@@ -13,6 +13,7 @@ export type {
 	ListData,
 	SelectRowData,
 	PreviewData,
+	Previews,
 	InlineEditData,
 	PaletteDragData,
 	PaletteTargetData,

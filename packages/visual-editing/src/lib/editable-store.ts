@@ -1,7 +1,7 @@
 import type { PrimaryKey } from '@directus/types';
 import { EditableElement } from './editable-element.ts';
 import { ListStore } from './list-store.ts';
-import type { PreviewData } from './types/index.ts';
+import type { PreviewData, Previews } from './types/index.ts';
 
 /**
  * On editable fields inside the selected block: "text" for plain text a click edits in place, "edit" for
@@ -10,9 +10,9 @@ import type { PreviewData } from './types/index.ts';
 export const FIELD_READY_ATTRIBUTE = 'data-directus-ready';
 
 type PreviewListener = {
-	callback: (data: PreviewData) => void;
+	callback: (previews: Previews) => void;
 	items?: EditableElement[] | undefined;
-	active: Map<string, PreviewData>;
+	active: Map<string, PreviewData['changes']>;
 };
 
 export class EditableStore {
@@ -113,8 +113,9 @@ export class EditableStore {
 
 	static clearPreviews(only?: PreviewListener) {
 		for (const listener of only ? [only] : this.listeners) {
-			for (const data of listener.active.values()) listener.callback(data);
+			if (!listener.active.size) continue;
 			listener.active.clear();
+			listener.callback({});
 		}
 	}
 
@@ -138,9 +139,9 @@ export class EditableStore {
 			)
 				continue;
 
-			if (Object.keys(changes).length) listener.active.set(key, { collection, item, changes: {} });
+			if (Object.keys(changes).length) listener.active.set(key, changes);
 			else listener.active.delete(key);
-			listener.callback(data);
+			listener.callback(Object.fromEntries(listener.active));
 			handled = true;
 		}
 
@@ -161,8 +162,7 @@ export class EditableStore {
 		const key = `${collection}:${item}`;
 
 		for (const listener of this.listeners) {
-			const clear = listener.active.get(key);
-			if (clear && listener.active.delete(key)) listener.callback(clear);
+			if (listener.active.delete(key)) listener.callback(Object.fromEntries(listener.active));
 		}
 
 		EditableStore.items.forEach((element) => {

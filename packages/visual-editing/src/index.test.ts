@@ -80,10 +80,10 @@ describe('apply()', () => {
 		const data = { collection: 'articles', item: 1, changes: { title: 'New', visible: false, image: null } };
 		EditableStore.preview(data);
 		expect(el.textContent).toBe('Original');
-		expect(onPreview).toHaveBeenCalledExactlyOnceWith(data);
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'articles:1': data.changes });
 
 		EditableStore.clearPreview('articles', '1');
-		expect(onPreview).toHaveBeenLastCalledWith({ ...data, changes: {} });
+		expect(onPreview).toHaveBeenLastCalledWith({});
 	});
 
 	it('keeps JSON paths intact and clears only outstanding previews on URL changes', async () => {
@@ -93,14 +93,15 @@ describe('apply()', () => {
 		const data = { collection: 'pages_json', item: 'p', changes: { 'blocks.row.buttons.b.label': 'Go' } };
 		EditableStore.preview(data);
 		navigate({ url: window.location.href, title: 'Edited title' });
-		expect(onPreview).toHaveBeenCalledExactlyOnceWith(data);
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'pages_json:p': data.changes });
 
 		EditableStore.preview({ ...data, item: 'other' });
+		expect(onPreview).toHaveBeenLastCalledWith({ 'pages_json:p': data.changes, 'pages_json:other': data.changes });
 		EditableStore.preview({ ...data, item: 'other', changes: {} });
-		expect(onPreview).toHaveBeenLastCalledWith({ ...data, item: 'other', changes: {} });
+		expect(onPreview).toHaveBeenLastCalledWith({ 'pages_json:p': data.changes });
 		onPreview.mockClear();
 		navigate({ url: 'https://example.com/next', title: 'Next' });
-		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ ...data, changes: {} });
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({});
 	});
 
 	it('limits scoped previews to matching items and clears them on removal', async () => {
@@ -112,7 +113,7 @@ describe('apply()', () => {
 		EditableStore.preview(data);
 		handle?.remove();
 		EditableStore.preview(data);
-		expect(onPreview.mock.calls).toEqual([[data], [{ ...data, changes: {} }]]);
+		expect(onPreview.mock.calls).toEqual([[{ 'articles:1': data.changes }], [{}]]);
 	});
 
 	it('returns undefined when connect() returns false', async () => {

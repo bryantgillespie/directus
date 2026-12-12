@@ -79,6 +79,9 @@ export type PreviewData = {
 	changes: Record<string, unknown>;
 };
 
+/** Unsaved values by `collection:item`. JSON fields use paths with row ids, e.g. `blocks.<row id>.headline`. */
+export type Previews = Record<string, PreviewData['changes']>;
+
 export type RowRef = { key: string; row: string };
 
 /** Pointer position, in the site's viewport, of a block type dragged from the editor's palette */
