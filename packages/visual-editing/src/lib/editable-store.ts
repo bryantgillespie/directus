@@ -65,7 +65,7 @@ export class EditableStore {
 		const items = selectedItems ?? EditableStore.items;
 
 		items.forEach((item) => {
-			if (!item.disabled) return;
+			if (!item.disabled || EditableStore.getItem(item.element) !== item) return;
 			item.disabled = false;
 			item.rectObserver?.observe();
 			item.overlayElement?.enable();

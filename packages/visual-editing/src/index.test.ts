@@ -359,6 +359,17 @@ describe('block clicks while disabled', () => {
 });
 
 describe('disable()', () => {
+	it('cannot restart tracking for a removed field', async () => {
+		const element = createEditableElement();
+		await apply({ directusUrl: 'https://directus.example.com' });
+		const observer = EditableStore.getItem(element)!.rectObserver!;
+		const handle = disable();
+		remove();
+		vi.mocked(observer.observe).mockClear();
+		handle.enable();
+		expect(observer.observe).not.toHaveBeenCalled();
+	});
+
 	it('hides all overlays and returns enable()', async () => {
 		createEditableElement();
 		await apply({ directusUrl: 'https://directus.example.com' });
