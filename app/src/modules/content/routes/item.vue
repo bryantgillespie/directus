@@ -47,6 +47,7 @@ import { useItem } from '@/composables/use-item';
 import { useCollectionPermissions, useItemPermissions } from '@/composables/use-permissions';
 import { usePreviewUrl } from '@/composables/use-preview-url';
 import { provideRefreshSignal } from '@/composables/use-refresh-signal';
+import { useSaveRefresh } from '@/composables/use-save-refresh';
 import { useTemplateData } from '@/composables/use-template-data';
 import { useVersions } from '@/composables/use-versions';
 import { useVisualEditing } from '@/composables/use-visual-editing';
@@ -57,6 +58,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { useUserStore } from '@/stores/user';
 import type { ContentVersionMaybeNew, ContentVersionWithType } from '@/types/versions';
 import { isCollectionInactive } from '@/utils/collection-status';
+import { isRelational } from '@/utils/field-utils';
 import { getDefaultValuesFromFields } from '@/utils/get-default-values-from-fields';
 import { getCollectionRoute, getItemRoute } from '@/utils/get-route';
 import { mergeItemData } from '@/utils/merge-item-data';
@@ -215,11 +217,56 @@ watch([isSingleton, resolvedPrimaryKey, collectionInfo], (values) => enterSingle
 
 const toolsStore = useAiToolsStore();
 
+let queuedPreviewUrl: string | null = null;
+let refreshRelations = false;
+let refreshPermissions = false;
+
+const externalSave = useSaveRefresh(() => {
+	if (refreshRelations) refreshSignal.value++;
+	if (refreshPermissions) permissions.itemPermissions.refresh();
+	refreshRelations = refreshPermissions = false;
+	getItem({ silent: true });
+	refreshLivePreview(queuedPreviewUrl);
+	queuedPreviewUrl = null;
+});
+
+watch([collection, primaryKeyParam, () => currentVersion.value?.id], () => {
+	externalSave.cancel();
+	refreshRelations = refreshPermissions = false;
+	queuedPreviewUrl = null;
+});
+
 toolsStore.onSystemToolResult((tool, input) => {
-	if (tool === 'items' && input.collection === collection.value && input.action !== 'read') {
-		refresh();
-		refreshLivePreview();
+	if (tool !== 'items' || input.collection !== collection.value || input.action === 'read') return;
+	if (isNew.value && !isItemlessVersion.value) return;
+
+	const key = existingPrimaryKey.value;
+	if (
+		key != null &&
+		!isSingleton.value &&
+		!Array.isArray(input.data) &&
+		Array.isArray(input.keys) &&
+		input.keys.length &&
+		!input.keys.some((id) => String(id) === String(key))
+	) {
+		return;
 	}
+
+	// A scalar update cannot add or remove rows. Unknown payloads still refresh relation tables and counts.
+	const data = input.data;
+
+	refreshRelations ||=
+		input.action !== 'update' ||
+		!data ||
+		typeof data !== 'object' ||
+		Array.isArray(data) ||
+		Object.keys(data).some((name) => {
+			const field = fields.value.find((field) => field.field === name);
+			return !field || isRelational(field);
+		});
+
+	refreshPermissions = true;
+	queueExternalSave();
 });
 
 const {
@@ -233,9 +280,15 @@ const {
 	focused,
 	connectionId,
 } = useCollab(collection, primaryKeyParam, currentVersion, item, edits, async (opts) => {
+	// With edits, collab needs the saved values immediately to reconcile them against our typing.
+	if (!saving.value && !hasEdits.value && currentVersion.value) {
+		queueExternalSave();
+		return;
+	}
+
+	const queued = !saving.value && livePreview.value?.queueSiteRefresh(previewUrl.value) ? previewUrl.value : null;
 	await getItem(opts);
-	// Someone else saved. Our own saves refresh the preview once they finish.
-	if (!saving.value) refreshLivePreview();
+	if (!saving.value) refreshLivePreview(queued);
 });
 
 // Drawers for related items join their rooms in this draft, apart from the published items' rooms
@@ -630,10 +683,16 @@ async function onBlocksSaved() {
 	await getItem({ silent: true });
 }
 
-async function refreshLivePreview() {
+// Queue alongside the room notification, before either the item or the URL request can split the batch.
+function queueExternalSave() {
+	queuedPreviewUrl = livePreview.value?.queueSiteRefresh(previewUrl.value) ? previewUrl.value : null;
+	externalSave.schedule();
+}
+
+async function refreshLivePreview(queuedUrl: string | null = null) {
 	try {
 		await fetchTemplateValues();
-		window.refreshLivePreview(previewUrl.value);
+		if (!queuedUrl || queuedUrl !== previewUrl.value) window.refreshLivePreview(previewUrl.value);
 		if (popupWindow) popupWindow.refreshLivePreview(previewUrl.value);
 	} catch {
 		// noop

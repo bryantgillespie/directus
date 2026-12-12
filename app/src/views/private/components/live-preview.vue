@@ -167,7 +167,7 @@ const builder = computed(
 		livePreviewSize.width.value >= BUILDER_MIN_WIDTH,
 );
 
-defineExpose({ builder });
+defineExpose({ builder, queueSiteRefresh });
 
 const siteBlockLayer = useTemplateRef('site-block-layer');
 
@@ -357,10 +357,13 @@ async function onSwitchVersion(key: ContentVersion['key'], onSwitched: () => voi
  * Saves elsewhere (the form, a collaborator, the AI) show in place when the site's block editing is connected,
  * batched and without a reload, so the page keeps its scroll and selection. A new URL still loads it again.
  */
-window.refreshLivePreview = (url: string | null) => {
+function queueSiteRefresh(url: string | null) {
 	const sameUrl = !url || !frameEl.value || new URL(url, location.href).href === frameEl.value.src;
-	if (sameUrl && siteBlockLayer.value?.refreshSite()) return;
-	refresh(url);
+	return sameUrl && !!siteBlockLayer.value?.refreshSite();
+}
+
+window.refreshLivePreview = (url: string | null) => {
+	if (!queueSiteRefresh(url)) refresh(url);
 };
 
 function useVisualEditing() {
