@@ -27,6 +27,7 @@ import type {
 	VisualEditingTheme,
 } from '@directus/visual-editing/types';
 import { useEventListener } from '@vueuse/core';
+import { debounce } from 'lodash-es';
 import { computed, nextTick, onUnmounted, ref, shallowRef, toRaw, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { NavigationData, ReceiveData } from '../types';
@@ -59,6 +60,7 @@ const {
 	editInPanel = () => false,
 	saveToVersion,
 	jsonField = () => null,
+	refreshSite = () => false,
 } = defineProps<{
 	frameSrc: string;
 	frameEl?: HTMLIFrameElement;
@@ -74,6 +76,8 @@ const {
 	saveToVersion?: (collection: string, item: PrimaryKey, edits: Record<string, any>) => Promise<boolean>;
 	/** A field inside a JSON value, named by its path like `blocks.<id>.headline`, or null while it can't be found */
 	jsonField?: (collection: string, item: PrimaryKey | null, path: string) => DeepPartial<Field> | null;
+	/** Shows changes made elsewhere in place, through the page's blocks; returns false if the site can't */
+	refreshSite?: () => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -142,7 +146,7 @@ defineExpose({
 	sendPresence,
 });
 
-useVisualEditingAi({ sendSaved, sendHighlightElement });
+useVisualEditingAi({ sendSaved, sendHighlightElement, refreshSite: () => refreshSite() });
 
 // Skips the empty preview that follows a save, so the site keeps showing the new value until it re-renders
 function onPreview(changes: Record<string, any>) {
@@ -557,20 +561,29 @@ function useWebsiteFrame({ onClickEdit }: { onClickEdit: (data: unknown) => void
 function useVisualEditingAi({
 	sendSaved,
 	sendHighlightElement,
+	refreshSite,
 }: {
 	sendSaved: (data: SavedData) => void;
 	sendHighlightElement: (data: HighlightElementData) => void;
+	refreshSite: () => boolean;
 }) {
 	const aiStore = useAiStore();
 	const contextStore = useAiContextStore();
 	const toolsStore = useAiToolsStore();
 
+	// A site without blocks to refresh through reloads, once for a burst of the AI's changes
+	const reloadSite = debounce(
+		(collection: string) => sendSaved({ key: '', collection, item: null, payload: {} }),
+		300,
+	);
+
 	// Any non-read mutation should trigger a preview refresh
 	const unsubscribeItemsResult = toolsStore.onSystemToolResult((tool, input) => {
 		if (tool !== 'items') return;
 		if (input.action === 'read') return;
+		if (refreshSite()) return;
 
-		sendSaved({ key: '', collection: input.collection as string, item: null, payload: {} });
+		reloadSite(input.collection as string);
 	});
 
 	const unsubscribeHighlight = aiStore.onVisualElementHighlight((data) => {
@@ -595,6 +608,7 @@ function useVisualEditingAi({
 	});
 
 	onUnmounted(() => {
+		reloadSite.cancel();
 		unsubscribeItemsResult.off();
 		unsubscribeHighlight.off();
 		contextStore.clearVisualElementContext();

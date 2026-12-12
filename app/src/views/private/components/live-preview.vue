@@ -353,7 +353,15 @@ async function onSwitchVersion(key: ContentVersion['key'], onSwitched: () => voi
 	}
 }
 
-window.refreshLivePreview = refresh;
+/**
+ * Saves elsewhere (the form, a collaborator, the AI) show in place when the site's block editing is connected,
+ * batched and without a reload, so the page keeps its scroll and selection. A new URL still loads it again.
+ */
+window.refreshLivePreview = (url: string | null) => {
+	const sameUrl = !url || !frameEl.value || new URL(url, location.href).href === frameEl.value.src;
+	if (sameUrl && siteBlockLayer.value?.refreshSite()) return;
+	refresh(url);
+};
 
 function useVisualEditing() {
 	const { resolveUrls } = useVisualEditorUrls();
@@ -700,6 +708,7 @@ function useUrls() {
 								<slot name="overlay" :frame-el :frame-src :zoom />
 								<SiteBlockLayer
 									v-if="visualEditingEnabled && !overlayProvided"
+									ref="site-block-layer"
 									:frame-el="frameEl"
 									:frame-src="frameSrc"
 									:zoom

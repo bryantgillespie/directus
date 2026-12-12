@@ -122,13 +122,14 @@ watch(
 	},
 );
 
-defineExpose({ hasBlocks });
+defineExpose({ hasBlocks, refreshSite: collab.refreshSite });
 </script>
 
 <template>
 	<EditingLayer
 		ref="editing-layer"
 		:frame-src
+		:refresh-site="collab.refreshSite"
 		:frame-el
 		:zoom
 		:show-editable-elements

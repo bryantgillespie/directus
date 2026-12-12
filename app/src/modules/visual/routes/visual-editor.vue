@@ -502,6 +502,7 @@ function useVersionSelection() {
 				<EditingLayer
 					ref="editing-layer"
 					:frame-src
+					:refresh-site="collab.refreshSite"
 					:frame-el
 					:zoom
 					:show-editable-elements

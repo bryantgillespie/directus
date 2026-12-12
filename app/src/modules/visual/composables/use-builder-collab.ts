@@ -143,6 +143,16 @@ export function useBuilderCollab({
 		);
 	});
 
+	/**
+	 * Shows a save made elsewhere (the item form, the AI) in place, batched with others' saves. False when the site
+	 * has no block lists to refresh through, so the caller reloads it instead.
+	 */
+	function refreshSite() {
+		if (!rootList.value) return false;
+		presence.onSaved();
+		return true;
+	}
+
 	function onOtherPageSaved() {
 		if (otherPageRoom.value?.published) presence.onSaved();
 	}
@@ -159,5 +169,6 @@ export function useBuilderCollab({
 		setOtherPageState: (state: BlockRoomState | null) => (otherPageState.value = state),
 		headerStatuses,
 		onOtherPageSaved,
+		refreshSite,
 	};
 }
