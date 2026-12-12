@@ -198,6 +198,7 @@ export class DirectusFrame {
 
 		const { key = '', collection = '', item = null, payload = {} } = data as SavedData;
 
+		this.heldSaves.delete(key);
 		EditableStore.clearPreview(collection, item);
 
 		const storeItem = EditableStore.getItemByKey(key) ?? ListStore.getItemByKey(key);

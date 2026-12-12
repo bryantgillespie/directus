@@ -228,6 +228,24 @@ describe('DirectusFrame', () => {
 		});
 
 		describe('saved action', () => {
+			it('drops a held save superseded before the next flush', () => {
+				vi.useFakeTimers();
+				const active = vi.spyOn(InlineEditor, 'active', 'get').mockReturnValue(true);
+				const onSaved = vi.fn();
+				vi.mocked(EditableStore.getItemByKey).mockReturnValue({ onSaved } as any);
+				const frame = new DirectusFrame();
+				frame.connect(ORIGIN);
+				const item = { key: 'k1', collection: 'articles', item: 1 };
+
+				frame.receive(makeEvent(ORIGIN, 'saved', { ...item, payload: { title: 'Old' } }));
+				active.mockReturnValue(false);
+				frame.receive(makeEvent(ORIGIN, 'saved', { ...item, payload: { title: 'New' } }));
+				vi.advanceTimersByTime(200);
+
+				expect(onSaved).toHaveBeenCalledOnce();
+				expect(onSaved).toHaveBeenCalledWith(expect.objectContaining({ payload: { title: 'New' } }));
+			});
+
 			it('calls onSaved callback when item is found and has onSaved function', () => {
 				const onSaved = vi.fn();
 				vi.mocked(EditableStore.getItemByKey).mockReturnValue({ onSaved } as any);
