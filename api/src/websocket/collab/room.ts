@@ -211,6 +211,7 @@ export class Room {
 	version: string | null;
 	/** The draft the item is being edited in as part of another item, a page's version for its blocks */
 	scope: string | null;
+	draftCreated = false;
 	initialChanges: Item | undefined;
 	messenger: Messenger;
 	store;
@@ -387,10 +388,7 @@ export class Room {
 			for (const client of clients) {
 				if (!(await this.canHearScope(client, schema, knex))) continue;
 
-				const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
-					schema,
-					knex,
-				});
+				const allowedFields = await this.visibleFields(client, schema, knex);
 
 				// Field names are only shown to those who may read the fields
 				const fields = cleared.filter((field) => allowedFields !== null && isFieldAllowed(allowedFields, field));
@@ -404,6 +402,12 @@ export class Room {
 	}
 
 	/** The item that owns the room's draft, read once */
+	private visibleFields(client: PermissionClient, schema: SchemaOverview, knex: Knex) {
+		return this.draftCreated
+			? verifyPermissions(client.accountability, this.collection, null, 'create', { schema, knex })
+			: verifyPermissions(client.accountability, this.collection, this.item, 'read', { schema, knex });
+	}
+
 	private scopeOwner: Promise<{ collection: string; item: PrimaryKey | null } | null> | undefined;
 
 	/**
@@ -545,10 +549,7 @@ export class Room {
 		const schema = await getSchema();
 		const knex = getDatabase();
 
-		const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
-			schema,
-			knex,
-		});
+		const allowedFields = await this.visibleFields(client, schema, knex);
 
 		this.send(client.uid, {
 			action: ACTION.SERVER.INIT,
@@ -561,6 +562,7 @@ export class Room {
 				schema,
 				knex,
 				itemId: this.item,
+				draftCreated: this.draftCreated,
 			})) as Item,
 			focuses: Object.fromEntries(
 				Object.entries(focuses).filter(
@@ -646,6 +648,7 @@ export class Room {
 					schema,
 					knex,
 					itemId: this.item,
+					draftCreated: this.draftCreated,
 				})) as Record<string, unknown>) || {};
 
 			for (const field of Object.keys(changes)) {
@@ -680,10 +683,7 @@ export class Room {
 			if (!(await this.canHearScope(client, schema, knex))) continue;
 			if (client.uid === sender.uid) continue;
 
-			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
-				schema,
-				knex,
-			});
+			const allowedFields = await this.visibleFields(client, schema, knex);
 
 			if (field && allowedFields !== null && !isFieldAllowed(allowedFields, field)) continue;
 
@@ -722,10 +722,7 @@ export class Room {
 		for (const client of clients) {
 			if (!(await this.canHearScope(client, schema, knex))) continue;
 
-			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
-				schema,
-				knex,
-			});
+			const allowedFields = await this.visibleFields(client, schema, knex);
 
 			const sendFields: string[] = [];
 
@@ -785,10 +782,7 @@ export class Room {
 			if (!(await this.canHearScope(client, schema, knex))) continue;
 			if (client.uid === sender.uid) continue;
 
-			const allowedFields = await verifyPermissions(client.accountability, this.collection, this.item, 'read', {
-				schema,
-				knex,
-			});
+			const allowedFields = await this.visibleFields(client, schema, knex);
 
 			if (
 				result.focusedField &&
@@ -919,27 +913,35 @@ export function findItemValues(
 	schema: SchemaOverview,
 	delta: unknown,
 	collection: string,
-	target: { collection: string; item: PrimaryKey | null },
+	target: { collection: string; item: PrimaryKey | null; createdOnly?: boolean },
 ): Item[] {
 	const found: Item[] = [];
 	if (target.item === null) return found;
 
-	const walk = (value: unknown, current: string) => {
-		if (Array.isArray(value)) return value.forEach((entry) => walk(entry, current));
+	const walk = (value: unknown, current: string, created = false) => {
+		if (Array.isArray(value)) return value.forEach((entry) => walk(entry, current, created));
 		if (!isObject(value)) return;
 
 		if (isChange(value)) {
-			for (const entry of [...(value.create ?? []), ...(value.update ?? [])]) walk(entry, current);
+			for (const entry of value.create ?? []) walk(entry, current, true);
+			for (const entry of value.update ?? []) walk(entry, current);
 			return;
 		}
 
 		const primaryKeyField = schema.collections[current]?.primary;
 
-		if (current === target.collection && primaryKeyField && String(value[primaryKeyField]) === String(target.item)) {
+		if (
+			(!target.createdOnly || created) &&
+			current === target.collection &&
+			primaryKeyField &&
+			value[primaryKeyField] != null &&
+			String(value[primaryKeyField]) === String(target.item)
+		) {
 			found.push(value as Item);
 		}
 
 		for (const [field, nested] of Object.entries(value)) {
+			if (target.createdOnly && !schema.collections[current]?.fields[field]) continue;
 			const { relation, relationType } = getRelationInfo(schema.relations, current, field);
 			let related: unknown = null;
 
@@ -947,7 +949,10 @@ export function findItemValues(
 			if (relationType === 'm2o') related = relation?.related_collection;
 			if (relationType === 'a2o') related = value[relation!.meta!.one_collection_field!];
 
-			if (typeof related === 'string' && related in schema.collections) walk(nested, related);
+			if (typeof related !== 'string' || !(related in schema.collections)) continue;
+			if (target.createdOnly && relationType === 'a2o' && !relation?.meta?.one_allowed_collections?.includes(related))
+				continue;
+			walk(nested, related, created && relationType === 'a2o');
 		}
 	};
 

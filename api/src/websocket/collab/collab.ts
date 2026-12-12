@@ -26,7 +26,7 @@ import { getMessageType } from '../utils/message.js';
 import { IRRELEVANT_COLLECTIONS } from './constants.js';
 import { Messenger } from './messenger.js';
 import { validateChanges } from './payload-permissions.js';
-import { type Room, RoomManager } from './room.js';
+import { findItemValues, type Room, RoomManager } from './room.js';
 import type {
 	DiscardMessage,
 	FocusMessage,
@@ -367,6 +367,7 @@ export class CollabHandler {
 
 		const schema = await getSchema();
 		const db = getDatabase();
+		let draftCreated = false;
 
 		try {
 			const { accessAllowed } = await validateItemAccess(
@@ -379,7 +380,7 @@ export class CollabHandler {
 				{ knex: db, schema },
 			);
 
-			if (!accessAllowed) throw new ForbiddenError();
+			if (!accessAllowed && !message.scope) throw new ForbiddenError();
 
 			// A scope is a draft too, and its room hears the draft's unsaved typing
 			for (const version of [message.version, message.scope]) {
@@ -401,7 +402,7 @@ export class CollabHandler {
 			// The draft's typing belongs to the item that owns the draft, so the caller must be able to read that item
 			if (message.scope) {
 				const owner = await getService('directus_versions', { schema, knex: db }).readOne(message.scope, {
-					fields: ['collection', 'item'],
+					fields: accessAllowed ? ['collection', 'item'] : ['collection', 'item', 'delta'],
 				});
 
 				const { accessAllowed: ownerAccessAllowed } = await validateItemAccess(
@@ -415,6 +416,29 @@ export class CollabHandler {
 				);
 
 				if (!ownerAccessAllowed) throw new ForbiddenError();
+
+				if (!accessAllowed) {
+					const { collection, item } = message;
+					const primary = schema.collections[collection]?.primary;
+					if (!primary || item == null || schema.collections[collection]?.singleton) throw new ForbiddenError();
+
+					const created = findItemValues(schema, owner['delta'], owner['collection'], {
+						collection,
+						item,
+						createdOnly: true,
+					});
+					if (!created.length) throw new ForbiddenError();
+
+					// A failed read can also mean the row exists but is private.
+					if (await db(collection).where(primary, item).first(primary)) throw new ForbiddenError();
+
+					const fields = await verifyPermissions(client.accountability, collection, null, 'create', {
+						knex: db,
+						schema,
+					});
+					if (!fields?.length) throw new ForbiddenError();
+					draftCreated = true;
+				}
 			}
 		} catch {
 			throw new ForbiddenError({
@@ -423,7 +447,7 @@ export class CollabHandler {
 		}
 
 		if (message.initialChanges) {
-			await validateChanges(message.initialChanges, message.collection, message.item, {
+			await validateChanges(message.initialChanges, message.collection, draftCreated ? null : message.item, {
 				knex: db,
 				schema,
 				accountability: client.accountability,
@@ -438,6 +462,7 @@ export class CollabHandler {
 			message.scope ?? null,
 		);
 
+		room.draftCreated = draftCreated;
 		await room.join(client, message.color);
 	}
 
@@ -503,11 +528,16 @@ export class CollabHandler {
 				});
 			}
 
-			await validateChanges({ [message.field]: message.changes }, room.collection, room.item, {
-				knex,
-				schema,
-				accountability: client.accountability,
-			});
+			await validateChanges(
+				{ [message.field]: message.changes },
+				room.collection,
+				room.draftCreated ? null : room.item,
+				{
+					knex,
+					schema,
+					accountability: client.accountability,
+				},
+			);
 
 			await room.update(client, { [message.field]: message.changes });
 		} else {
@@ -557,7 +587,7 @@ export class CollabHandler {
 			}
 		}
 
-		await validateChanges({ [field]: changes }, room.collection, room.item, {
+		await validateChanges({ [field]: changes }, room.collection, room.draftCreated ? null : room.item, {
 			knex,
 			schema,
 			accountability: client.accountability,
@@ -594,7 +624,7 @@ export class CollabHandler {
 		}
 
 		if (!isEmpty(message.changes)) {
-			await validateChanges(message.changes, collection, room.item, {
+			await validateChanges(message.changes, collection, room.draftCreated ? null : room.item, {
 				knex,
 				schema,
 				accountability: client.accountability,
@@ -681,6 +711,9 @@ export class CollabHandler {
 	}
 
 	private async getAllowedFields(client: WebSocketClient, room: any, knex: any, schema: any): Promise<string[] | null> {
+		if (room.draftCreated)
+			return (await verifyPermissions(client.accountability, room.collection, null, 'create', { knex, schema })) ?? [];
+
 		const [read, update] = await Promise.all([
 			verifyPermissions(client.accountability, room.collection, room.item, 'read', { knex, schema }),
 			verifyPermissions(client.accountability, room.collection, room.item, 'update', { knex, schema }),

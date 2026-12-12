@@ -9,6 +9,7 @@ type PermissionContext = {
 	schema: SchemaOverview;
 	accountability: Accountability | null;
 	itemId?: PrimaryKey | null;
+	draftCreated?: boolean;
 	direction?: 'inbound' | 'outbound';
 };
 
@@ -102,7 +103,12 @@ async function processPermissions(
 			} else {
 				// sanitizePayload uses context.itemId as a fallback for the root item
 				if (deepMapContext.object === payload) {
-					effectiveItemId = primaryKeyInObject ?? itemId ?? null;
+					if (context.draftCreated) {
+						action = 'create';
+						effectiveItemId = null;
+					} else {
+						effectiveItemId = primaryKeyInObject ?? itemId ?? null;
+					}
 				}
 			}
 

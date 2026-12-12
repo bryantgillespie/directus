@@ -148,3 +148,16 @@ describe('Payload Permissions Caching', () => {
 		expect(calls).toHaveLength(2);
 	});
 });
+
+test('only shares fields a recipient can create on a draft-only block', async () => {
+	vi.mocked(verifyPermissions).mockImplementation(async (_, __, id, action) =>
+		action === 'create' && id === null ? ['title'] : [],
+	);
+	expect(
+		await sanitizePayload({ title: 'New', status: 'draft' }, 'articles', {
+			...mockContext,
+			draftCreated: true,
+			itemId: 1,
+		}),
+	).toEqual({ title: 'New' });
+});

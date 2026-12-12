@@ -1,5 +1,7 @@
+import { SchemaBuilder } from '@directus/schema-builder';
 import { type WebSocketClient } from '@directus/types';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import getDatabase from '../../database/index.js';
 import emitter from '../../emitter.js';
 import { validateItemAccess } from '../../permissions/modules/validate-access/lib/validate-item-access.js';
 import { SettingsService } from '../../services/settings.js';
@@ -42,7 +44,8 @@ vi.mock('./messenger.js', () => ({
 	}),
 }));
 
-vi.mock('./room.js', () => ({
+vi.mock('./room.js', async (importOriginal) => ({
+	findItemValues: (await importOriginal<typeof import('./room.js')>()).findItemValues,
 	getRoomHash: vi.fn((coll, item, version) => `${coll}_${item}_${version}`),
 	RoomManager: vi.fn().mockImplementation(function () {
 		return {
@@ -203,6 +206,70 @@ describe('CollabHandler', () => {
 			);
 
 			expect(handler.roomManager.createRoom).toHaveBeenCalledWith('articles', 1, 'v1', undefined, null);
+		});
+
+		test.each([
+			['created', 'create', false, true, true],
+			['existing but unreadable', 'create', true, true, false],
+			['only updated', 'update', false, true, false],
+			['no create permission', 'create', false, false, false],
+		] as const)('draft block join: %s', async (_, action, exists, canCreate, allowed) => {
+			const schema = new SchemaBuilder()
+				.collection('pages', (c) => {
+					c.field('id').id();
+					c.field('blocks').m2a(['block']);
+				})
+				.collection('block', (c) => {
+					c.field('id').id();
+					c.field('title').string();
+				})
+				.build();
+
+			vi.mocked(getSchema).mockResolvedValue(schema);
+			vi.mocked(validateItemAccess).mockImplementation(async ({ collection }) => ({
+				accessAllowed: collection !== 'block',
+			}));
+			vi.mocked(getDatabase).mockReturnValue((() => ({
+				where: () => ({ first: async () => (exists ? { id: 1 } : undefined) }),
+			})) as any);
+			vi.mocked(getService).mockReturnValue({
+				readOne: async () => ({
+					collection: 'pages',
+					item: 2,
+					delta: { blocks: { [action]: [{ collection: 'block', item: { id: 1 } }] } },
+				}),
+			} as any);
+			vi.mocked(verifyPermissions).mockImplementation(async (_, __, id, action) =>
+				canCreate && action === 'create' && id === null ? ['title'] : [],
+			);
+			const room = {
+				join: vi.fn(),
+				draftCreated: false,
+				collection: 'block',
+				item: 1,
+				hasClient: () => true,
+				focus: () => true,
+			};
+			vi.mocked(handler.roomManager.createRoom).mockResolvedValue(room as any);
+			const join = handler.onJoin(mockClient, {
+				action: 'join',
+				collection: 'block',
+				item: 1,
+				scope: 'd',
+				initialChanges: { title: 'New' },
+			} as any);
+
+			if (!allowed) {
+				await expect(join).rejects.toThrow();
+				expect(room.join).not.toHaveBeenCalled();
+				return;
+			}
+
+			await join;
+			expect(room.draftCreated).toBe(true);
+			vi.mocked(handler.roomManager.getRoom).mockResolvedValue(room as any);
+			await handler.onFocus(mockClient, { action: 'focus', room: 'r', field: 'title' } as any);
+			await expect(handler.onFocus(mockClient, { action: 'focus', room: 'r', field: 'id' } as any)).rejects.toThrow();
 		});
 
 		test('checks read access to the scope draft', async () => {
