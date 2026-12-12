@@ -177,6 +177,24 @@ function draftWithUnnamedGroup() {
 	};
 }
 
+it('reads the order and labels together after a remote save to a draft with new rows', async () => {
+	const blocks = await setup([pageList]);
+	delta = {
+		blocks: {
+			create: [{ id: 'J2', collection: 'block_hero', item: { id: 'H2', headline: 'New' }, sort: 2 }],
+			update: [],
+			delete: [],
+		},
+	};
+
+	vi.mocked(api.get).mockClear();
+	await blocks.refreshAll();
+
+	expect(vi.mocked(api.get).mock.calls.map(([url]) => url)).toEqual(['/versions/v1', '/items/pages/P']);
+	expect(blocks.draftRows.value['page']?.order).toContain('J2');
+	expect(blocks.rowInfo.value['page:J2']?.item).toBe('H2');
+});
+
 describe('lists behind a to-one link', () => {
 	it('nests under the row that links to them and reads the linked rows', async () => {
 		const blocks = await setup([pageList, buttonsList()]);

@@ -469,13 +469,11 @@ export function useBlockLists({
 		if (clearDrafts) drafts.clear();
 		await loadJsonValues();
 		const placed = placement();
-		await fetchDraftRows();
-		await fetchRowInfo();
+		await fetchRowInfo(await fetchDraftRows());
 
 		// A list behind a block's link (like its buttons) is only placed once that block's row is known
 		if (placement() !== placed) {
-			await fetchDraftRows();
-			await fetchRowInfo();
+			await fetchRowInfo(await fetchDraftRows());
 		}
 	}
 
@@ -539,6 +537,7 @@ export function useBlockLists({
 	async function fetchDraftRows() {
 		const seq = ++draftRowsSeq;
 		const next: DraftRows = {};
+		const labels = new Map<ListData, Record<string, any>[]>();
 
 		await Promise.all(
 			supportedLists.value.map(async (list) => {
@@ -551,7 +550,14 @@ export function useBlockLists({
 				const schema = getSchema(list)!;
 
 				try {
-					const rows = await readRows(list, []);
+					// A remote save needs both the order and the labels. If a label field is
+					// forbidden, the smaller order-only read can still place draft rows.
+					if (getRows(list).some((row) => staleRows.has(rowKey(list, row)))) {
+						const rows = await readRows(list, labelFields(schema)).catch(() => null);
+						if (rows) labels.set(list, rows);
+					}
+
+					const rows = labels.get(list) ?? (await readRows(list, []));
 					const created: DraftRows[string]['created'] = {};
 
 					for (const entry of change.create) {
@@ -574,13 +580,26 @@ export function useBlockLists({
 		// A refresh started after this one has fresher rows
 		if (seq !== draftRowsSeq) return;
 		if (JSON.stringify(next) !== JSON.stringify(draftRows.value)) draftRows.value = next;
+		return labels;
+	}
+
+	function labelFields(schema: ListSchema) {
+		return schema.type === 'm2a'
+			? [
+					schema.rowPrimaryKey,
+					schema.collectionField!,
+					...schema.allowedCollections.flatMap((collection) =>
+						getLabelFields(collection).map((field) => `${schema.junctionField}:${collection}.${field}`),
+					),
+				]
+			: [schema.rowPrimaryKey, ...getLabelFields(schema.rowCollection)];
 	}
 
 	/**
 	 * Fetches labels for rows that don't have one yet, plus rows edited since. A reorder or an unchanged
 	 * list costs nothing, and only the fields a label needs are requested.
 	 */
-	async function fetchRowInfo() {
+	async function fetchRowInfo(labels?: Map<ListData, Record<string, any>[]>) {
 		const pending = supportedLists.value
 			.filter((list) => !isJsonList(list))
 			.map((list) => ({
@@ -608,19 +627,8 @@ export function useBlockLists({
 				const schema = getSchema(list)!;
 				const wanted = new Set(rows);
 
-				const fields =
-					schema.type === 'm2a'
-						? [
-								schema.rowPrimaryKey,
-								schema.collectionField!,
-								...schema.allowedCollections.flatMap((collection) =>
-									getLabelFields(collection).map((field) => `${schema.junctionField}:${collection}.${field}`),
-								),
-							]
-						: [schema.rowPrimaryKey, ...getLabelFields(schema.rowCollection)];
-
 				try {
-					for (const row of await readRows(list, fields)) {
+					for (const row of labels?.get(list) ?? (await readRows(list, labelFields(schema)))) {
 						const id = String(row[schema.rowPrimaryKey]);
 						if (!wanted.has(id)) continue;
 
