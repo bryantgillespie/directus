@@ -191,6 +191,11 @@ export function useCollab(
 		quiet?: boolean;
 		/** A draft the item is edited in as part of another item, which gets it a room apart from the item's own */
 		scope?: Ref<string | null>;
+		/** The JSON entry this form edits inside the page room, e.g. blocks.ab12 */
+		entry?: Ref<string | null>;
+		/** Renderless page observers also receive path edits. Ordinary item forms must never save them. */
+		observePaths?: boolean;
+		localFields?: Set<string>;
 	} = {},
 ): {
 	update: (changes: Item) => void;
@@ -211,6 +216,23 @@ export function useCollab(
 	const fieldsStore = useFieldsStore();
 	const connected = ref<boolean | undefined>(undefined);
 	const { t } = useI18n();
+
+	function roomField(field: string) {
+		return options.entry?.value ? `${options.entry.value}.${field}` : field;
+	}
+
+	function localField(path: string) {
+		const entry = options.entry?.value;
+		if (options.observePaths) return path.includes('.') ? path : null;
+		if (!entry) return path.includes('.') ? null : path;
+		if (!path.startsWith(`${entry}.`)) return null;
+		const field = path.slice(entry.length + 1);
+		return field && !field.includes('.') ? field : null;
+	}
+
+	function roomChanges(changes: Item) {
+		return Object.fromEntries(Object.entries(changes).map(([key, value]) => [roomField(key), value]));
+	}
 
 	const roomId = ref<string | null>(null);
 	const connectionId = ref<ClientID | null>(null);
@@ -267,7 +289,7 @@ export function useCollab(
 	});
 
 	watch(
-		[collection, item, version, () => options.scope?.value, () => active?.value, connected],
+		[collection, item, version, () => options.scope?.value, () => options.entry?.value, () => active?.value, connected],
 		() => {
 			leave();
 			join();
@@ -338,7 +360,7 @@ export function useCollab(
 			color: sessionStorage.getItem(SESSION_COLOR_KEY),
 			version: version.value?.id ?? null,
 			scope: options.scope?.value ?? null,
-			initialChanges: edits.value,
+			initialChanges: options.observePaths ? {} : roomChanges(edits.value),
 		});
 	}, 10);
 
@@ -355,6 +377,10 @@ export function useCollab(
 		const shared = releaseRoom();
 
 		// If there is another use-collab going to the same room, don't disconnect yet.
+		if (room && shared && options.entry?.value && connected.value) {
+			sdk.sendMessage({ type: WS_TYPE.COLLAB, action: ACTION.CLIENT.FOCUS, room, field: null });
+		}
+
 		if (room && !shared && connected.value) {
 			sdk.sendMessage({ type: WS_TYPE.COLLAB, action: ACTION.CLIENT.LEAVE, room });
 		}
@@ -401,40 +427,49 @@ export function useCollab(
 	const collabContext: CollabContext = {
 		update,
 		get focusedFields() {
-			return Object.values(focused.value);
+			return options.entry?.value
+				? Object.values(focused.value)
+						.map(localField)
+						.filter((field): field is string => !!field)
+				: Object.values(focused.value);
 		},
 		registerField(field: string) {
 			const cached = fieldContexts.get(field);
 			if (cached) return cached;
 
 			const focusedBy = computed(() => {
-				const focusedBy = Object.entries(focused.value).find(([cid, f]) => cid !== connectionId.value && f === field);
+				const focusedBy = Object.entries(focused.value).find(
+					([cid, f]) =>
+						cid !== connectionId.value && (options.entry?.value ? focusesConflict(f, roomField(field)) : f === field),
+				);
+
 				if (!focusedBy) return;
 				return users.value.find((user) => user.connection === focusedBy[0]);
 			});
 
 			const partsFocusedBy = computed(() => {
 				const result: Record<string, CollabUser> = {};
-				const prefix = getPartFocus(field, '');
+				const prefix = getPartFocus(roomField(field), '');
 
 				for (const [cid, focus] of Object.entries(focused.value)) {
 					if (cid === String(connectionId.value) || !focus.startsWith(prefix)) continue;
 					const user = users.value.find((user) => String(user.connection) === cid);
-					if (user) result[focus.slice(prefix.length)] = user;
+					if (user) result[focus.slice(prefix.length).split('.')[0]!] = user;
 				}
 
 				return result;
 			});
 
 			const context: CollabFieldContext = {
-				onFieldUpdate: (value: unknown) => onFieldUpdate(field, value),
-				onFieldUnset: () => onFieldUnset(field),
+				onFieldUpdate: (value: unknown) => onFieldUpdate(roomField(field), value),
+				onFieldUnset: () => onFieldUnset(roomField(field)),
 				onBlur: () => onFocus(idleFocus()),
 				focusedBy,
-				onFocus: () => onFocus(field),
+				onFocus: () => onFocus(roomField(field)),
 				partsFocusedBy,
-				onPartFocus: (id) => onFocus(id === null ? idleFocus() : getPartFocus(field, id)),
-				onFieldPatch: (value, patch) => onFieldPatch(field, value, patch),
+				onPartFocus: (id) => onFocus(id === null ? idleFocus() : getPartFocus(roomField(field), id)),
+				onFieldPatch: (value, patch) =>
+					options.entry?.value ? onFieldUpdate(roomField(field), value) : onFieldPatch(field, value, patch),
 			};
 
 			fieldContexts.set(field, context);
@@ -451,9 +486,24 @@ export function useCollab(
 
 		activeRooms[roomId.value] = (activeRooms[roomId.value] ?? 0) + 1;
 
-		if (!isMatch({ ...initialValues.value, ...edits.value }, message.changes)) {
+		const changes = Object.fromEntries(
+			Object.entries(message.changes).flatMap(([path, value]) => {
+				const field = localField(path);
+				return field ? [[field, value]] : [];
+			}),
+		);
+
+		if (options.observePaths) {
+			edits.value = changes;
+		} else if (options.entry?.value) {
+			for (const field of options.localFields ?? []) {
+				if (field in edits.value) changes[field] = edits.value[field];
+			}
+
+			edits.value = changes;
+		} else if (!isMatch({ ...initialValues.value, ...edits.value }, changes)) {
 			if (!isEmpty(edits.value)) collidingLocalChanges.value = edits.value;
-			edits.value = message.changes;
+			edits.value = changes;
 		}
 
 		if (message.users.length > 0) {
@@ -486,10 +536,15 @@ export function useCollab(
 	}
 
 	function idleFocus() {
-		return options.focusItem?.value ? ITEM_FOCUS : null;
+		if (!options.focusItem?.value) return null;
+		return roomField(ITEM_FOCUS);
 	}
 
 	function receiveUpdate(message: UpdateMessage) {
+		const name = localField(message.field);
+		if (!name || (options.entry?.value && options.localFields?.has(name))) return;
+		message = { ...message, field: name };
+
 		if (message.order > largestUpdateOrder) {
 			largestUpdateOrder = message.order;
 		} else {
@@ -644,10 +699,13 @@ export function useCollab(
 
 	async function receiveDiscard(message: DiscardMessage) {
 		if (message.fields.includes('*')) {
-			edits.value = {};
+			edits.value = options.entry?.value
+				? Object.fromEntries(Object.entries(edits.value).filter(([key]) => options.localFields?.has(key)))
+				: {};
 		} else {
-			for (const field of message.fields) {
-				delete edits.value[field];
+			for (const path of message.fields) {
+				const field = localField(path);
+				if (field && !(options.entry?.value && options.localFields?.has(field))) delete edits.value[field];
 			}
 		}
 	}
@@ -682,7 +740,7 @@ export function useCollab(
 
 		sendMessage({
 			action: ACTION.CLIENT.UPDATE_ALL,
-			changes,
+			changes: roomChanges(changes),
 		});
 	}
 
@@ -708,6 +766,18 @@ export function useCollab(
 	}, 100);
 
 	function discard() {
+		if (options.entry?.value) {
+			onFieldUpdate.flush();
+
+			for (const key of options.localFields ?? Object.keys(edits.value)) {
+				onFieldUnset(roomField(key));
+				onFieldUnset.flush();
+				delete edits.value[key];
+			}
+
+			return;
+		}
+
 		const permission = permissionsStore.getPermission(collection.value, 'update');
 
 		if (!permission || permission.access === 'none') return;

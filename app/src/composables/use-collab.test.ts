@@ -195,6 +195,87 @@ describe('useCollab', () => {
 		);
 	});
 
+	test('maps JSON fields in both directions and keeps a local edit through remote updates and saves', async () => {
+		const localFields = new Set(['headline']);
+		edits.value = { headline: 'Mine' };
+
+		const { collabContext, discard } = useCollab(collection, item, version, initialValues, edits, getItem, undefined, {
+			entry: ref('blocks.a'),
+			localFields,
+		});
+
+		await emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+
+		expect(mockSDK.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ initialChanges: { 'blocks.a.headline': 'Mine' } }),
+		);
+
+		const room = { type: 'collab', room: 'page-room' };
+
+		await emitWebSocketMessage({
+			...room,
+			action: 'init',
+			connection: 'one',
+			collection: collection.value,
+			item: item.value,
+			users: [],
+			focuses: {},
+			changes: {
+				'blocks.a.headline': 'Older',
+				'blocks.a.body': 'Shared',
+				'blocks.b.title': 'Other',
+				'blocks.a.buttons.b.label': 'Nested',
+				title: 'Page',
+			},
+		});
+
+		expect(edits.value).toEqual({ headline: 'Mine', body: 'Shared' });
+		const field = collabContext.registerField('headline');
+		field.onFocus();
+		field.onFieldUpdate('Mine');
+		vi.advanceTimersByTime(100);
+
+		expect(mockSDK.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ action: 'focus', field: 'blocks.a.headline' }),
+		);
+
+		expect(mockSDK.sendMessage).toHaveBeenCalledWith(
+			expect.objectContaining({ action: 'update', field: 'blocks.a.headline', changes: 'Mine' }),
+		);
+
+		await emitWebSocketMessage({ ...room, action: 'update', field: 'blocks.a.headline', changes: 'Echo', order: 1 });
+		await emitWebSocketMessage({ ...room, action: 'update', field: 'blocks.a.body', changes: 'New', order: 2 });
+		await emitWebSocketMessage({ ...room, action: 'discard', fields: ['blocks.a.headline', 'blocks.b.body'] });
+		expect(edits.value).toEqual({ headline: 'Mine', body: 'New' });
+		discard();
+		expect(edits.value).toEqual({ body: 'New' });
+		expect(mockSDK.sendMessage).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'discard' }));
+	});
+
+	test('keeps path updates out of ordinary page saves', async () => {
+		useCollab(collection, item, version, initialValues, edits, getItem);
+		await emitWebSocketOpen();
+		await nextTick();
+		vi.advanceTimersByTime(10);
+		const room = { type: 'collab', room: 'page-room' };
+
+		await emitWebSocketMessage({
+			...room,
+			action: 'init',
+			connection: 'one',
+			collection: collection.value,
+			item: item.value,
+			users: [],
+			focuses: {},
+			changes: { 'blocks.a.headline': 'Typing', title: 'Page' },
+		});
+
+		await emitWebSocketMessage({ ...room, action: 'update', field: 'blocks.a.headline', changes: 'New', order: 1 });
+		expect(edits.value).toEqual({ title: 'Page' });
+	});
+
 	test('receives updates and respects chronological order', async () => {
 		useCollab(collection, item, version, initialValues, edits, getItem);
 		emitWebSocketOpen();
