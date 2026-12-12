@@ -140,6 +140,8 @@ export function useBlockLists({
 	const drafts = new Map<string, Promise<Record<string, any> | null>>();
 	/** Open drafts that went away elsewhere; they're only created again once the user picks a version again */
 	const goneDrafts = new Set<string>();
+	/** Items a draft links to that aren't published, so each refresh doesn't ask for them again */
+	const unpublished = new Set<string>();
 	/** Counts the open drafts that went away, so the editor can tell the user and drop edits made against them */
 	const draftGone = ref(0);
 	/** Counts later saves refused because their draft is gone, so each one tells the user it wasn't saved */
@@ -163,7 +165,10 @@ export function useBlockLists({
 
 	watch(
 		() => version.value?.key,
-		() => goneDrafts.clear(),
+		() => {
+			goneDrafts.clear();
+			unpublished.clear();
+		},
 	);
 
 	let startingDraft: Promise<void> | null = null;
@@ -828,12 +833,16 @@ export function useBlockLists({
 	 * its rows are all in the draft.
 	 */
 	async function readPublished(collection: string, item: PrimaryKey, inDraft: boolean, fields: string[]) {
+		const key = `${collection}:${item}`;
+		if (inDraft && unpublished.has(key)) return null;
+
 		try {
 			const response = await api.get(`${getEndpoint(collection)}/${encodeURIComponent(item)}`, { params: { fields } });
 			return response.data.data as Record<string, any>;
 		} catch (error: any) {
-			if (inDraft && [403, 404].includes(error?.response?.status)) return null;
-			throw error;
+			if (!inDraft || ![403, 404].includes(error?.response?.status)) throw error;
+			unpublished.add(key);
+			return null;
 		}
 	}
 
