@@ -5,6 +5,7 @@ import { type BlockRoomState, useBlockPresence } from './use-block-presence';
 
 vi.mock('@/stores/fields', () => ({ useFieldsStore: () => ({ getField: vi.fn() }) }));
 vi.mock('@/api', () => ({ default: {} }));
+vi.mock('@/ai/stores/use-ai', () => ({ useAiStore: () => ({ status: 'ready' }) }));
 vi.mock('@/utils/user-name', () => ({ userName: () => 'Ada' }));
 vi.mock('@/views/private/components/collab/utils', () => ({ formatUserAvatar: () => ({ name: 'Ada' }) }));
 
