@@ -384,7 +384,7 @@ export class ItemsService<Item extends AnyItem = AnyItem, Collection extends str
 			}
 
 			if (opts.onItemCreate) {
-				opts.onItemCreate(this.collection, primaryKey);
+				opts.onItemCreate(this.collection, primaryKey, payload[primaryKeyField] != null);
 			}
 
 			return primaryKey;

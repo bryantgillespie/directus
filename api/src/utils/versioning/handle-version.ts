@@ -59,6 +59,13 @@ export async function handleVersion(self: ItemsServiceType, key: PrimaryKey | nu
 
 	let results: Item[] = [];
 	const createdIDs: Record<string, PrimaryKey[]> = {};
+	// Ids the database picked for this read only, unlike ones the version gave (e.g. a uuid the editor chose)
+	const generatedIDs: Record<string, PrimaryKey[]> = {};
+
+	const trackCreated = (collection: string, pk: PrimaryKey, named: boolean) => {
+		(createdIDs[collection] ??= []).push(pk);
+		if (!named) (generatedIDs[collection] ??= []).push(pk);
+	};
 	const itemlessErrors: VersionMeta[] = [];
 	const itemMeta: Record<string, VersionMeta> = {};
 	const primaryKeyField = self.schema.collections[self.collection]!.primary;
@@ -99,11 +106,7 @@ export async function handleVersion(self: ItemsServiceType, key: PrimaryKey | nu
 								autoPurgeCache: false,
 								skipTracking: true,
 								overwriteDefaults: defaultOverwrites as any,
-								onItemCreate: (collection, pk) => {
-									if (collection in createdIDs === false) createdIDs[collection] = [];
-
-									createdIDs[collection]!.push(pk);
-								},
+								onItemCreate: trackCreated,
 							});
 
 							itemMeta[item] = {
@@ -115,11 +118,7 @@ export async function handleVersion(self: ItemsServiceType, key: PrimaryKey | nu
 								autoPurgeCache: false,
 								skipTracking: true,
 								overwriteDefaults: defaultOverwrites as any,
-								onItemCreate: (collection, pk) => {
-									if (collection in createdIDs === false) createdIDs[collection] = [];
-
-									createdIDs[collection]!.push(pk);
-								},
+								onItemCreate: trackCreated,
 							});
 
 							itemMeta[item] = {
@@ -210,14 +209,14 @@ export async function handleVersion(self: ItemsServiceType, key: PrimaryKey | nu
 			result,
 			([key, value], context) => {
 				if (context.relationType === 'm2o' || context.relationType === 'a2o') {
-					const ids = createdIDs[context.relation!.related_collection!];
+					const ids = generatedIDs[context.relation!.related_collection!];
 					const match = ids?.find((id) => String(id) === String(value));
 
 					if (match) {
 						return [key, null];
 					}
 				} else if (context.relationType === 'o2m' && Array.isArray(value)) {
-					const ids = createdIDs[context.relation!.collection];
+					const ids = generatedIDs[context.relation!.collection];
 					return [
 						key,
 						value.map((val) => {
@@ -233,7 +232,7 @@ export async function handleVersion(self: ItemsServiceType, key: PrimaryKey | nu
 				}
 
 				if (context.field.field === context.collection.primary) {
-					const ids = createdIDs[context.collection.collection];
+					const ids = generatedIDs[context.collection.collection];
 					const match = ids?.find((id) => String(id) === String(value));
 
 					if (match) {

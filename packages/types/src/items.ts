@@ -39,9 +39,10 @@ export type DefaultOverwrite = {
 
 export type MutationOptions = {
 	/**
-	 * Callback function that's fired whenever a item is made in the mutation
+	 * Callback function that's fired whenever a item is made in the mutation. `named` is true when the
+	 * payload gave the primary key rather than the database or Directus generating it.
 	 */
-	onItemCreate?: ((collection: string, pk: PrimaryKey) => void) | undefined;
+	onItemCreate?: ((collection: string, pk: PrimaryKey, named: boolean) => void) | undefined;
 
 	/**
 	 * Callback function that's fired whenever a revision is made in the mutation
