@@ -6,6 +6,7 @@ import { EditableStore, FIELD_READY_ATTRIBUTE } from './editable-store.ts';
 import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
 import type { InlineEditData, InlineInputData, SelectRowData } from './types/index.ts';
+import { UiScale } from './ui-scale.ts';
 
 /**
  * Field editing inside the selected block (the first click selects the block). Plain text, as marked by
@@ -97,6 +98,14 @@ export class InlineEditor {
 		InlineEditor.showEditButton(item ?? null);
 	};
 
+	/** Keeps the edit button the editor's size after its zoom changed (see UiScale) */
+	static rescale() {
+		if (!InlineEditor.editButton) return;
+		const target = InlineEditor.editTarget;
+		InlineEditor.editTarget = null;
+		InlineEditor.showEditButton(target);
+	}
+
 	private static showEditButton(item: EditableElement | null) {
 		const button = InlineEditor.editButton!;
 		if (item === InlineEditor.editTarget) return;
@@ -110,8 +119,10 @@ export class InlineEditor {
 
 		// Docked inside the field's top-left corner, so moving onto it never leaves the field
 		const rect = item.element.getBoundingClientRect();
+		const scale = UiScale.value;
+		const gap = 4 * scale;
 		button.style.display = '';
-		button.style.transform = `translate(${Math.max(4, rect.left + 4)}px, ${Math.max(4, rect.top + 4)}px)`;
+		button.style.transform = `translate(${Math.max(gap, rect.left + gap)}px, ${Math.max(gap, rect.top + gap)}px) scale(${scale})`;
 	}
 
 	private static createEditButton() {
@@ -356,6 +367,7 @@ export class InlineEditor {
 				position: absolute;
 				top: 0;
 				left: 0;
+				transform-origin: 0 0;
 				display: flex;
 				align-items: center;
 				gap: 4px;

@@ -1,4 +1,5 @@
 import { DirectusFrame } from './directus-frame.ts';
+import { UiScale } from './ui-scale.ts';
 
 export class OverlayManager {
 	private static readonly CSS_VAR_Z_INDEX = '--directus-visual-editing--overlay--z-index';
@@ -75,6 +76,7 @@ export class OverlayManager {
 
 		const actionsGap = `var(${OverlayManager.CSS_VAR_ACTIONS_GAP}, 4px)`;
 		const actionsOffset = `var(${OverlayManager.CSS_VAR_ACTIONS_OFFSET}, 4px)`;
+		const uiScale = `var(${UiScale.CSS_VAR}, 1)`;
 		const editButtonBgColor = `var(${OverlayManager.CSS_VAR_EDIT_BUTTON_BG_COLOR}, ${t.primaryColor})`;
 		const aiButtonBgColor = `var(${OverlayManager.CSS_VAR_AI_BUTTON_BG_COLOR}, ${t.primaryColor})`;
 		const editButtonHoverBgColor = `var(${OverlayManager.CSS_VAR_EDIT_BUTTON_HOVER_BG_COLOR}, ${t.primaryAccentColor})`;
@@ -143,8 +145,11 @@ export class OverlayManager {
 					position: absolute;
 					z-index: 1;
 					inset-block-end: 100%;
-					margin-block-end: calc((${borderSpacing} + ${actionsOffset}));
+					margin-block-end: calc(${borderSpacing} + ${actionsOffset} * ${uiScale});
 					inline-size: ${buttonWidth};
+					/* The editor zooms the site; the buttons keep the editor's size (see UiScale) */
+					scale: ${uiScale};
+					transform-origin: 0 100%;
 					block-size: ${buttonHeight};
 					border-radius: ${buttonRadius};
 					background-position: center;
@@ -165,7 +170,7 @@ export class OverlayManager {
 					background-size: var(${OverlayManager.CSS_VAR_EDIT_BUTTON_ICON_BG_SIZE}, 66.6%);
 				}
 				.${OverlayManager.RECT_BUTTON_CLASS_NAME}.${OverlayManager.RECT_AI_BUTTON_CLASS_NAME} {
-					inset-inline-start: calc(-1 * ${borderSpacing} + ${buttonWidth} + ${actionsGap});
+					inset-inline-start: calc(-1 * ${borderSpacing} + (${buttonWidth} + ${actionsGap}) * ${uiScale});
 					background-color: ${aiButtonBgColor};
 					background-image: var(${OverlayManager.CSS_VAR_AI_BUTTON_ICON_BG_IMAGE}, ${OverlayManager.ICON_AI});
 					background-size: var(${OverlayManager.CSS_VAR_AI_BUTTON_ICON_BG_SIZE}, 66.6%);
@@ -193,7 +198,8 @@ export class OverlayManager {
 				.${OverlayManager.RECT_CLASS_NAME}.${OverlayManager.RECT_ACTIONS_FLIPPED_CLASS_NAME} .${OverlayManager.RECT_BUTTON_CLASS_NAME} {
 					inset-block-end: auto;
 					inset-block-start: 100%;
-					margin-block-start: calc(${borderSpacing} + ${actionsOffset});
+					margin-block-start: calc(${borderSpacing} + ${actionsOffset} * ${uiScale});
+					transform-origin: 0 0;
 				}
 				.${OverlayManager.RECT_CLASS_NAME}.${OverlayManager.RECT_ACTIONS_FLIPPED_CLASS_NAME} .${OverlayManager.RECT_BUTTON_CLASS_NAME}::after {
 					inset-block-start: calc(-1 * ${actionsOffset});

@@ -3,6 +3,7 @@ import { ListStore } from './list-store.ts';
 import { OverlayManager } from './overlay-manager.ts';
 import { RectTracker } from './rect-tracker.ts';
 import type { PresenceData, PresenceMessage, PresenceUser } from './types/index.ts';
+import { UiScale } from './ui-scale.ts';
 
 /**
  * Shows who else is editing the page: a frame in their color around the block they're on, a tag with
@@ -17,7 +18,6 @@ export class PresenceOverlay {
 		'<svg viewBox="0 -960 960 960" width="14" height="14" fill="currentColor"><path d="M480-480q-66 0-113-47t-47-113q0-66 47-113t113-47q66 0 113 47t47 113q0 66-47 113t-113 47ZM160-160v-112q0-34 17.5-62.5T224-378q62-31 126-46.5T480-440q66 0 130 15.5T736-378q29 15 46.5 43.5T800-272v112H160Z"/></svg>';
 
 	private static data: PresenceData = {};
-	private static scale = 1;
 	private static container: HTMLElement | null = null;
 	private static observers: (() => void)[] = [];
 	/** What's drawn now: the presence data and the elements it's on, to skip a rebuild that changes nothing */
@@ -25,7 +25,6 @@ export class PresenceOverlay {
 
 	static set(message: PresenceMessage) {
 		PresenceOverlay.data = message?.blocks ?? {};
-		PresenceOverlay.scale = message?.scale || 1;
 		PresenceOverlay.render();
 	}
 
@@ -40,7 +39,7 @@ export class PresenceOverlay {
 				return [{ ...entry, element, fields }];
 			});
 
-		const json = JSON.stringify([PresenceOverlay.scale, entries.map(({ key, row, users }) => [key, row, users])]);
+		const json = JSON.stringify([UiScale.value, entries.map(({ key, row, users }) => [key, row, users])]);
 		const elements = entries.flatMap(({ element, fields }) => [element, ...fields]);
 		const drawn = PresenceOverlay.drawn;
 
@@ -68,7 +67,7 @@ export class PresenceOverlay {
 			tag.append(avatars, PresenceOverlay.renderLabel(first, users.length - 1));
 			container.append(frame, tag);
 
-			const size = 1 / PresenceOverlay.scale;
+			const size = UiScale.value;
 
 			PresenceOverlay.follow(element, (rect) => {
 				PresenceOverlay.place(frame, rect);

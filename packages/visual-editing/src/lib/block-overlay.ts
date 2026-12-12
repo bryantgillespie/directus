@@ -6,6 +6,7 @@ import { OverlayManager } from './overlay-manager.ts';
 import { RectTracker } from './rect-tracker.ts';
 import { type Axis, type Gap, getAxis, getGaps, getOffsets, nearestGap, type Point } from './row-layout.ts';
 import type { MoveRowData, PaletteDragData, PaletteTargetData, RowLabelsData, RowRef } from './types/index.ts';
+import { UiScale } from './ui-scale.ts';
 
 type Tracked = { list: EditableList; row: HTMLElement; unobserve: () => void };
 
@@ -164,6 +165,11 @@ export class BlockOverlay {
 	static setLabels(labels: RowLabelsData) {
 		BlockOverlay.labels = labels ?? {};
 		if (BlockOverlay.els) BlockOverlay.renderBar();
+	}
+
+	/** Keeps the bar the editor's size after its zoom changed (see UiScale) */
+	static rescale() {
+		BlockOverlay.positionBar();
 	}
 
 	/** Drops chrome from blocks in lists the editor can't edit */
@@ -476,16 +482,21 @@ export class BlockOverlay {
 		if (!target || bar.style.display === 'none' || !BlockOverlay.barSize) return;
 
 		const rect = measured ?? target.row.getBoundingClientRect();
-		const { width, height } = BlockOverlay.barSize;
+		const scale = UiScale.value;
+		const width = BlockOverlay.barSize.width * scale;
+		const height = BlockOverlay.barSize.height * scale;
+		const gap = 4 * scale;
 
 		const top =
-			rect.top - height >= 4 ? rect.top - height : Math.min(Math.max(4, rect.top + 4), rect.bottom - height - 4);
+			rect.top - height >= gap
+				? rect.top - height
+				: Math.min(Math.max(gap, rect.top + gap), rect.bottom - height - gap);
 
-		const left = Math.max(4, Math.min(rect.right - width, window.innerWidth - width - 4));
-		const offscreen = rect.bottom < height + 8 || rect.top > window.innerHeight;
+		const left = Math.max(gap, Math.min(rect.right - width, window.innerWidth - width - gap));
+		const offscreen = rect.bottom < height + 2 * gap || rect.top > window.innerHeight;
 
 		bar.style.visibility = offscreen ? 'hidden' : '';
-		bar.style.transform = `translate(${left}px, ${top}px)`;
+		bar.style.transform = `translate(${left}px, ${top}px) scale(${scale})`;
 	}
 
 	private static place(element: HTMLElement, rect: DOMRect) {
@@ -631,7 +642,8 @@ export class BlockOverlay {
 		const outside = distanceOutside(listRect, drag.pointer) > BlockOverlay.DROP_MARGIN;
 		const gap = outside || sourceIndex === -1 ? null : nearestGap(drag.axis, getGaps(drag.axis, rects), drag.pointer);
 
-		ghost.style.transform = `translate(${drag.pointer.x + 12}px, ${drag.pointer.y + 12}px)`;
+		const scale = UiScale.value;
+		ghost.style.transform = `translate(${drag.pointer.x + 12 * scale}px, ${drag.pointer.y + 12 * scale}px) scale(${scale})`;
 		BlockOverlay.place(zone, listRect);
 
 		// Dropping right before or after itself changes nothing, so don't show a line there
@@ -954,6 +966,7 @@ export class BlockOverlay {
 				top: 0;
 				left: 0;
 				box-sizing: border-box;
+				transform-origin: 0 0;
 			}
 			.${p}-hover {
 				background: ${tint(8)};

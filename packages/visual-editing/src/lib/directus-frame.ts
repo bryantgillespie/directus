@@ -23,6 +23,7 @@ import type {
 	VisualEditingMessages,
 	VisualEditingTheme,
 } from './types/index.ts';
+import { UiScale } from './ui-scale.ts';
 
 /**
  * *Singleton* class to handle communication with Directus in parent frame.
@@ -132,7 +133,16 @@ export class DirectusFrame {
 		if (action === 'rowLabels') BlockOverlay.setLabels(data as RowLabelsData);
 		if (action === 'rowOrder') BlockOverlay.applyOrder(data as MoveRowData);
 		if (action === 'paletteDrag') BlockOverlay.paletteDrag(data as PaletteDragData);
-		if (action === 'presence' && this.blocksEnabled) PresenceOverlay.set(data as PresenceMessage);
+
+		if (action === 'presence') {
+			// Presence carries the editor's zoom, which every control drawn on the site undoes
+			if (UiScale.set((data as PresenceMessage)?.scale)) {
+				BlockOverlay.rescale();
+				InlineEditor.rescale();
+			}
+
+			if (this.blocksEnabled) PresenceOverlay.set(data as PresenceMessage);
+		}
 
 		// The editor took focus (a click on its panels or Save), which the site can't tell from switching windows
 		if (action === 'commitInlineEdit' && InlineEditor.active) {
