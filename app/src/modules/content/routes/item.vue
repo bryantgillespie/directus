@@ -58,7 +58,6 @@ import { useSettingsStore } from '@/stores/settings';
 import { useUserStore } from '@/stores/user';
 import type { ContentVersionMaybeNew, ContentVersionWithType } from '@/types/versions';
 import { isCollectionInactive } from '@/utils/collection-status';
-import { isRelational } from '@/utils/field-utils';
 import { getDefaultValuesFromFields } from '@/utils/get-default-values-from-fields';
 import { getCollectionRoute, getItemRoute } from '@/utils/get-route';
 import { mergeItemData } from '@/utils/merge-item-data';
@@ -218,13 +217,15 @@ watch([isSingleton, resolvedPrimaryKey, collectionInfo], (values) => enterSingle
 const toolsStore = useAiToolsStore();
 
 let queuedPreviewUrl: string | null = null;
-let refreshRelations = false;
-let refreshPermissions = false;
+let refreshPublished = false;
 
 const externalSave = useSaveRefresh(() => {
-	if (refreshRelations) refreshSignal.value++;
-	if (refreshPermissions) permissions.itemPermissions.refresh();
-	refreshRelations = refreshPermissions = false;
+	if (refreshPublished) {
+		refreshSignal.value++;
+		permissions.itemPermissions.refresh();
+		refreshPublished = false;
+	}
+
 	getItem({ silent: true });
 	refreshLivePreview(queuedPreviewUrl);
 	queuedPreviewUrl = null;
@@ -232,7 +233,7 @@ const externalSave = useSaveRefresh(() => {
 
 watch([collection, primaryKeyParam, () => currentVersion.value?.id], () => {
 	externalSave.cancel();
-	refreshRelations = refreshPermissions = false;
+	refreshPublished = false;
 	queuedPreviewUrl = null;
 });
 
@@ -241,6 +242,7 @@ toolsStore.onSystemToolResult((tool, input) => {
 	if (isNew.value && !isItemlessVersion.value) return;
 
 	const key = existingPrimaryKey.value;
+
 	if (
 		key != null &&
 		!isSingleton.value &&
@@ -252,20 +254,9 @@ toolsStore.onSystemToolResult((tool, input) => {
 		return;
 	}
 
-	// A scalar update cannot add or remove rows. Unknown payloads still refresh relation tables and counts.
-	const data = input.data;
-
-	refreshRelations ||=
-		input.action !== 'update' ||
-		!data ||
-		typeof data !== 'object' ||
-		Array.isArray(data) ||
-		Object.keys(data).some((name) => {
-			const field = fields.value.find((field) => field.field === name);
-			return !field || isRelational(field);
-		});
-
-	refreshPermissions = true;
+	// The items tool routes versioned updates to a draft. Its relational edits come back with the item
+	// as versionRaw, while the relation tables, counts and item permissions read the unchanged published data.
+	refreshPublished ||= input.action !== 'update' || !currentVersion.value || !collectionInfo.value?.meta?.versioning;
 	queueExternalSave();
 });
 
