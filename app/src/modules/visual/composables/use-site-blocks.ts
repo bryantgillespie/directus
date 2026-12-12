@@ -188,6 +188,7 @@ export function useSiteBlocks({
 		editInPanel,
 		onFieldsPreview,
 		onSiteLoad,
+		onFieldsFocus,
 		sendPreview,
 		creating,
 		creatingActive,
@@ -472,6 +473,12 @@ export function useSiteBlocks({
 		editingLayer.value?.sendHoverRow(list && row ? { key: list.key, row } : null);
 	}
 
+	/** Clicking into a field on a published view moves the page to its draft first, so typing starts from the draft */
+	function onFieldsFocus(event: FocusEvent) {
+		if ((event.target as HTMLElement | null)?.closest('.panel-header')) return;
+		blocks.startDraft();
+	}
+
 	/** A reloaded site, e.g. on the draft it just moved to, shows the unsaved changes again */
 	function onSiteLoad() {
 		if (lastPreview && Object.keys(lastPreview.changes).length > 0)
@@ -490,6 +497,7 @@ export function useSiteBlocks({
 		lastPreview = { target, changes };
 
 		// The first change moves the page to its draft, where the save goes, so the site shows what's being edited.
+		// Usually focusing a field already did (see onFieldsFocus).
 		// The form keeps the typing; the reloaded site gets it again (see onSiteLoad).
 		if (Object.keys(changes).length > 0) blocks.startDraft();
 

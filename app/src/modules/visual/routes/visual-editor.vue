@@ -111,6 +111,7 @@ const {
 	editInPanel,
 	onFieldsPreview: previewFields,
 	onSiteLoad: resendFieldsPreview,
+	onFieldsFocus,
 	sendPreview,
 	creating,
 	creatingActive,
@@ -644,6 +645,7 @@ function useVersionSelection() {
 						:read="fieldsTarget.read"
 						:save="fieldsTarget.save"
 						@preview="onFieldsPreview"
+						@focusin="onFieldsFocus"
 						@back="fieldsTarget.back"
 					/>
 				</div>

@@ -164,6 +164,7 @@ function openAssistant() {
 				:read="fieldsTarget.read"
 				:save="fieldsTarget.save"
 				@preview="(changes) => site.onFieldsPreview(fieldsTarget!, changes)"
+				@focusin="site.onFieldsFocus"
 				@back="fieldsTarget.back"
 			/>
 		</Teleport>
@@ -194,6 +195,7 @@ function openAssistant() {
 				:read="target.read"
 				:save="target.save"
 				@preview="(changes) => site.onFieldsPreview(target!, changes)"
+				@focusin="site.onFieldsFocus"
 				@back="target.back"
 			/>
 		</div>
