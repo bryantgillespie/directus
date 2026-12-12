@@ -2,6 +2,7 @@ const STORAGE_KEY = 'directus-visual-editing:scroll';
 /** Long enough for the editor to load the page again, short enough that opening it later starts at the top */
 const MAX_AGE = 30_000;
 
+let restoreOnLoad: (() => void) | undefined;
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
@@ -16,6 +17,8 @@ export class ScrollMemory {
 	}
 
 	static stop() {
+		if (restoreOnLoad) window.removeEventListener('load', restoreOnLoad);
+		restoreOnLoad = undefined;
 		clearTimeout(saveTimer);
 		window.removeEventListener('scroll', ScrollMemory.onScroll);
 		window.removeEventListener('pagehide', ScrollMemory.save);
@@ -58,14 +61,12 @@ export class ScrollMemory {
 		if (document.readyState !== 'complete') {
 			const reached = window.scrollY;
 
-			window.addEventListener(
-				'load',
-				() => {
-					// Unless they scrolled in the meantime
-					if (window.scrollY === reached) window.scrollTo(0, y);
-				},
-				{ once: true },
-			);
+			restoreOnLoad = () => {
+				restoreOnLoad = undefined;
+				if (location.pathname === saved.path && window.scrollY === reached) window.scrollTo(0, y);
+			};
+
+			window.addEventListener('load', restoreOnLoad, { once: true });
 		}
 	}
 }
