@@ -9,10 +9,12 @@ import VisualEditor from './visual-editor.vue';
 import { generateRouter } from '@/__utils__/router';
 import { Tooltip } from '@/__utils__/tooltip';
 import type { GlobalMountOptions } from '@/__utils__/types';
+import { useAiStore } from '@/ai/stores/use-ai';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { i18n } from '@/lang';
 import { getUrlRoute } from '@/modules/visual/utils/get-url-route';
 import { analyzeTemplate, replaceVersion } from '@/modules/visual/utils/version-url';
+import { useServerStore } from '@/stores/server';
 import { useSettingsStore } from '@/stores/settings';
 import { SIDEBAR_DEFAULT_SIZE, SIDEBAR_MIN_SIZE } from '@/views/private/private-view/stores/sidebar';
 
@@ -101,6 +103,40 @@ beforeEach(() => {
 
 afterEach(() => {
 	vi.clearAllMocks();
+});
+
+it('opens the left AI panel on focus and closes it when the active tab is clicked', async () => {
+	useServerStore().info.ai_enabled = true;
+	mockSettingsUrls(['https://example.com']);
+
+	const wrapper = mount(VisualEditor, {
+		props: { dynamicUrl: 'https://example.com' },
+		attachTo: document.body,
+		global: {
+			...global,
+			stubs: {
+				...stubs,
+				LivePreview: { template: '<div><slot name="start-sidebar" /></div>' },
+			},
+		},
+	});
+
+	try {
+		const tab = wrapper.get('.rail-button');
+		await tab.trigger('click');
+		expect(tab.attributes('aria-pressed')).toBe('false');
+
+		const listeners = vi.mocked(useAiStore().onFocusInput).mock.calls;
+		for (const [onFocus] of listeners) onFocus(null);
+		await nextTick();
+
+		expect(tab.attributes('aria-pressed')).toBe('true');
+		expect(wrapper.findAll('.left-panel ai-conversation-stub')).toHaveLength(1);
+		await tab.trigger('click');
+		expect(wrapper.get('.left-panel').isVisible()).toBe(false);
+	} finally {
+		wrapper.unmount();
+	}
 });
 
 describe('Version selector', () => {

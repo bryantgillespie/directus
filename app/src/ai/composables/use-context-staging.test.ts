@@ -395,7 +395,7 @@ describe('useContextStaging', () => {
 			expect(result).toBe(false);
 		});
 
-		test('adds element and opens chat on success', async () => {
+		test('adds element and requests focus from the active assistant on success', async () => {
 			const aiStore = useAiStore();
 			const contextStore = useAiContextStore();
 			const addSpy = vi.spyOn(contextStore, 'addPendingContext').mockReturnValue(true);
@@ -409,7 +409,7 @@ describe('useContextStaging', () => {
 
 			expect(addSpy).toHaveBeenCalled();
 			expect(notify).toHaveBeenCalledWith({ title: 'ai.element_staged' });
-			expect(aiStore.chatOpen).toBe(true);
+			expect(aiStore.chatOpen).toBe(false);
 			expect(focusSpy).toHaveBeenCalled();
 			expect(result).toBe(true);
 		});

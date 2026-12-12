@@ -127,6 +127,24 @@ describe('PrivateViewMain sidebar single-instance', () => {
 		vi.clearAllMocks();
 	});
 
+	it.each([false, true])('restores a previously collapsed=%s sidebar after Build', async (collapsed) => {
+		wrapper = mountPrivateViewMain();
+		const { useSidebarStore } = await import('../stores/sidebar');
+		const sidebar = useSidebarStore();
+		sidebar.collapsed = collapsed;
+		sidebar.size = 400;
+
+		await wrapper.setProps({ hideSidebar: true });
+		expect(document.querySelector('#sidebar')).toBeNull();
+		expect(wrapper.find('.header-bar').exists()).toBe(true);
+		expect(wrapper.find('.main-split').classes()).toContain('sidebar-hidden');
+
+		await wrapper.setProps({ hideSidebar: false });
+		expect(document.querySelectorAll('#sidebar')).toHaveLength(1);
+		expect(sidebar.collapsed).toBe(collapsed);
+		expect(sidebar.size).toBe(400);
+	});
+
 	it('renders exactly one sidebar aside element', () => {
 		wrapper = mountPrivateViewMain();
 		const asides = document.body.querySelectorAll('aside[id="sidebar"]');
