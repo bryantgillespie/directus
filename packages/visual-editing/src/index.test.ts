@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apply, disable, remove, setAttr } from './index.ts';
 import { DirectusFrame } from './lib/directus-frame.ts';
 import { EditableStore } from './lib/editable-store.ts';
+import { PageManager } from './lib/page-manager.ts';
 import type { EditConfig } from './lib/types/index.ts';
 
 vi.mock('@reach/observe-rect', () => ({
@@ -69,6 +70,51 @@ afterEach(() => {
 });
 
 describe('apply()', () => {
+	it('hands the site complete previews once per item, including fields without elements', async () => {
+		const onPreview = vi.fn();
+		const el = createEditableElement({ collection: 'articles', item: 1, fields: 'title' });
+		el.textContent = 'Original';
+		createEditableElement({ collection: 'articles', item: 1, fields: 'title' });
+		await apply({ directusUrl: 'https://directus.example.com', onPreview });
+
+		const data = { collection: 'articles', item: 1, changes: { title: 'New', visible: false, image: null } };
+		EditableStore.preview(data);
+		expect(el.textContent).toBe('Original');
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith(data);
+
+		EditableStore.clearPreview('articles', '1');
+		expect(onPreview).toHaveBeenLastCalledWith({ ...data, changes: {} });
+	});
+
+	it('keeps JSON paths intact and clears only outstanding previews on URL changes', async () => {
+		const onPreview = vi.fn();
+		await apply({ directusUrl: 'https://directus.example.com', onPreview });
+		const navigate = vi.mocked(PageManager.onNavigation).mock.calls[0]![0];
+		const data = { collection: 'pages_json', item: 'p', changes: { 'blocks.row.buttons.b.label': 'Go' } };
+		EditableStore.preview(data);
+		navigate({ url: window.location.href, title: 'Edited title' });
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith(data);
+
+		EditableStore.preview({ ...data, item: 'other' });
+		EditableStore.preview({ ...data, item: 'other', changes: {} });
+		expect(onPreview).toHaveBeenLastCalledWith({ ...data, item: 'other', changes: {} });
+		onPreview.mockClear();
+		navigate({ url: 'https://example.com/next', title: 'Next' });
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ ...data, changes: {} });
+	});
+
+	it('limits scoped previews to matching items and clears them on removal', async () => {
+		const onPreview = vi.fn();
+		const elements = createEditableElement();
+		const handle = await apply({ directusUrl: 'https://directus.example.com', elements, onPreview });
+		const data = { collection: 'articles', item: 1, changes: { title: 'New' } };
+		EditableStore.preview({ ...data, item: 2 });
+		EditableStore.preview(data);
+		handle?.remove();
+		EditableStore.preview(data);
+		expect(onPreview.mock.calls).toEqual([[data], [{ ...data, changes: {} }]]);
+	});
+
 	it('returns undefined when connect() returns false', async () => {
 		setupFrame({ connect: false });
 		expect(await apply({ directusUrl: 'https://directus.example.com' })).toBeUndefined();

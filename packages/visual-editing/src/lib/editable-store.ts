@@ -9,7 +9,14 @@ import type { PreviewData } from './types/index.ts';
  */
 export const FIELD_READY_ATTRIBUTE = 'data-directus-ready';
 
+type PreviewListener = {
+	callback: (data: PreviewData) => void;
+	items?: EditableElement[] | undefined;
+	active: Map<string, PreviewData>;
+};
+
 export class EditableStore {
+	private static listeners = new Set<PreviewListener>();
 	private static items: EditableElement[] = [];
 	private static byElement = new WeakMap<Element, EditableElement>();
 	private static byKey = new Map<EditableElement['key'], EditableElement>();
@@ -94,8 +101,51 @@ export class EditableStore {
 		EditableStore.items = EditableStore.items.filter((item) => !removed.has(item));
 	}
 
+	static listenForPreviews(callback: PreviewListener['callback'], items?: EditableElement[]) {
+		const listener: PreviewListener = { callback, items, active: new Map() };
+		this.listeners.add(listener);
+
+		return () => {
+			this.listeners.delete(listener);
+			this.clearPreviews(listener);
+		};
+	}
+
+	static clearPreviews(only?: PreviewListener) {
+		for (const listener of only ? [only] : this.listeners) {
+			for (const data of listener.active.values()) listener.callback(data);
+			listener.active.clear();
+		}
+	}
+
+	static stopPreviews() {
+		this.clearPreviews();
+		this.listeners.clear();
+	}
+
 	/** `skip` is the field being typed in on the site, whose text the preview would reset under the caret */
-	static preview({ collection, item, changes }: PreviewData, skip: EditableElement | null = null) {
+	static preview(data: PreviewData, skip: EditableElement | null = null) {
+		const { collection, item, changes } = data;
+		const key = `${collection}:${item}`;
+		let handled = false;
+
+		for (const listener of this.listeners) {
+			if (
+				listener.items &&
+				!listener.items.some(
+					({ editConfig }) => editConfig.collection === collection && String(editConfig.item) === String(item),
+				)
+			)
+				continue;
+
+			if (Object.keys(changes).length) listener.active.set(key, { collection, item, changes: {} });
+			else listener.active.delete(key);
+			listener.callback(data);
+			handled = true;
+		}
+
+		if (handled) return;
+
 		EditableStore.items.forEach((element) => {
 			if (element === skip) return;
 
@@ -108,6 +158,13 @@ export class EditableStore {
 	}
 
 	static clearPreview(collection: string, item: PrimaryKey | null) {
+		const key = `${collection}:${item}`;
+
+		for (const listener of this.listeners) {
+			const clear = listener.active.get(key);
+			if (clear && listener.active.delete(key)) listener.callback(clear);
+		}
+
 		EditableStore.items.forEach((element) => {
 			const { editConfig } = element;
 			if (editConfig.collection === collection && String(editConfig.item) === String(item)) element.clearPreview();

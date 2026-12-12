@@ -2,6 +2,7 @@ import type {
 	EditConfig as DirectusEditConfig,
 	ReceiveAction as DirectusReceiveAction,
 	SendAction as DirectusSendAction,
+	PreviewData,
 	SavedData,
 } from './directus.ts';
 
@@ -43,5 +44,7 @@ export type ReceiveData = { action: ReceiveAction | null; data: unknown };
 
 export type EditableElementOptions = {
 	customClass?: string | undefined;
+	/** Replaces text patching. Each message replaces the item's unsaved values, and {} clears them. */
+	onPreview?: ((data: PreviewData) => void) | undefined;
 	onSaved?: ((data: Omit<SavedData, 'key'>) => void) | undefined;
 };

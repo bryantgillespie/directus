@@ -19,6 +19,7 @@ export async function apply({
 	elements = undefined,
 	customClass = undefined,
 	onSaved = undefined,
+	onPreview,
 }: {
 	directusUrl: string;
 	elements?: HTMLElement | HTMLElement[] | null;
@@ -30,7 +31,11 @@ export async function apply({
 	const confirmed = await directusFrame.receiveConfirm();
 	if (!confirmed) return;
 
+	let url = window.location.href;
+
 	PageManager.onNavigation((data) => {
+		if (url !== data.url) EditableStore.clearPreviews();
+		url = data.url;
 		directusFrame.send('navigation', data);
 
 		// The editor drops the old page's lists when it hears of the new page, which can be after the new
@@ -50,9 +55,12 @@ export async function apply({
 
 	const scopedItems = registerElements(EditableElement.query(elements), options, !!elements);
 
+	const stopPreview = onPreview && EditableStore.listenForPreviews(onPreview, elements ? scopedItems : undefined);
+
 	if (elements) {
 		return {
 			remove() {
+				stopPreview?.();
 				EditableStore.removeItems(scopedItems);
 			},
 			enable() {
@@ -234,6 +242,7 @@ export function remove(): void {
 	PresenceOverlay.stop();
 	DraftRows.setListener(null);
 	DraftRows.clear();
+	EditableStore.stopPreviews();
 	EditableStore.removeItems();
 	ListStore.removeItems();
 	DirectusFrame.disconnect();
