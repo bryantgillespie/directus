@@ -301,6 +301,21 @@ describe('block clicks while disabled', () => {
 		expect(selections()).toBe(2);
 	});
 
+	it('releases the drag keyboard listener when disabled during a grip press', async () => {
+		clickLinkInRow();
+		const handle = await apply({ directusUrl: 'https://directus.example.com' });
+		click();
+		const grip = document.querySelector<HTMLElement>('.directus-visual-editing-block-grip')!;
+		grip.setPointerCapture = vi.fn();
+		const add = vi.spyOn(document, 'addEventListener');
+		const removeListener = vi.spyOn(document, 'removeEventListener');
+		grip.dispatchEvent(new PointerEvent('pointerdown', { button: 0 }));
+		const listener = add.mock.calls.find(([type]) => type === 'keydown')![1];
+
+		handle!.disable();
+		expect(removeListener).toHaveBeenCalledWith('keydown', listener);
+	});
+
 	it('the exported disable() does the same', async () => {
 		clickLinkInRow();
 		await apply({ directusUrl: 'https://directus.example.com' });

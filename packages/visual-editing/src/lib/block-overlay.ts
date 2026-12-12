@@ -89,6 +89,7 @@ export class BlockOverlay {
 
 	private static hovered: Tracked | null = null;
 	private static selected: Tracked | null = null;
+	private static cleanupGrip: (() => void) | null = null;
 	private static drag: Drag | null = null;
 	private static lastPointer: Point | null = null;
 	private static barSize: { width: number; height: number } | null = null;
@@ -119,6 +120,7 @@ export class BlockOverlay {
 	static stop() {
 		if (!BlockOverlay.started) return;
 		BlockOverlay.started = false;
+		BlockOverlay.cleanupGrip?.();
 
 		BlockOverlay.endDrag(false);
 		BlockOverlay.endPaletteDrag();
@@ -507,7 +509,7 @@ export class BlockOverlay {
 
 	private static onGripPointerDown = (event: PointerEvent) => {
 		const target = BlockOverlay.barTarget();
-		if (event.button !== 0 || !target) return;
+		if (event.button !== 0 || !target || BlockOverlay.cleanupGrip) return;
 		event.preventDefault();
 
 		const { list, row } = target;
@@ -519,6 +521,7 @@ export class BlockOverlay {
 		grip.setPointerCapture(event.pointerId);
 
 		const cleanup = () => {
+			BlockOverlay.cleanupGrip = null;
 			grip.removeEventListener('pointermove', onPointerMove);
 			grip.removeEventListener('pointerup', onPointerUp);
 			grip.removeEventListener('pointercancel', onPointerCancel);
@@ -566,6 +569,7 @@ export class BlockOverlay {
 			BlockOverlay.endDrag(false);
 		};
 
+		BlockOverlay.cleanupGrip = cleanup;
 		grip.addEventListener('pointermove', onPointerMove);
 		grip.addEventListener('pointerup', onPointerUp);
 		grip.addEventListener('pointercancel', onPointerCancel);
