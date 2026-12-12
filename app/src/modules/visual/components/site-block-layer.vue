@@ -83,11 +83,18 @@ const hasBlocks = computed(() => blocks.lists.value.length > 0);
 
 const builderTabs = useBuilderTabs({ hasBlocks, aiEnabled: computed(() => !!serverStore.info.ai_enabled) });
 
-const { paletteDrag, onPaletteTarget, onPaletteDrop, onPaletteDragStart } = usePaletteDrag({
+const { paletteDrag, onPaletteTarget, onPaletteDrop, onPaletteDragStart, cancelPaletteDrag } = usePaletteDrag({
 	blocks,
 	editingLayer,
 	dropNewBlock: site.dropNewBlock,
 });
+
+watch(
+	() => props.panels,
+	(panels) => {
+		if (!panels) cancelPaletteDrag();
+	},
+);
 
 // The item page keeps its assistant in its sidebar, so the AI tab opens it there
 function openAssistant() {

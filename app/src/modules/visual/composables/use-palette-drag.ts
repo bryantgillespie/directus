@@ -33,21 +33,9 @@ export function usePaletteDrag({
 		paletteDropWaiter?.(target);
 	}
 
-	function waitForPaletteDrop() {
-		return new Promise<PaletteTargetData>((resolve) => {
-			const timeout = setTimeout(() => done(paletteTarget), PALETTE_DROP_TIMEOUT);
-
-			const done = (target: PaletteTargetData) => {
-				clearTimeout(timeout);
-				paletteDropWaiter = null;
-				resolve(target);
-			};
-
-			paletteDropWaiter = done;
-		});
-	}
-
 	function onPaletteDragStart(collection: string, event: PointerEvent) {
+		cancel?.();
+
 		const keys = blocks.lists.value
 			.filter((list) => blocks.getCreatableCollections(list).includes(collection))
 			.map((list) => list.key);
@@ -69,6 +57,7 @@ export function usePaletteDrag({
 		};
 
 		const onMove = (moveEvent: PointerEvent) => {
+			if (moveEvent.pointerId !== event.pointerId) return;
 			latest = { x: moveEvent.clientX, y: moveEvent.clientY };
 			frame ??= requestAnimationFrame(flush);
 		};
@@ -79,7 +68,7 @@ export function usePaletteDrag({
 
 		const onCancel = () => finish(false);
 
-		const finish = async (commit: boolean) => {
+		const finish = (commit: boolean) => {
 			if (frame !== null) cancelAnimationFrame(frame);
 			frame = null;
 
@@ -92,14 +81,31 @@ export function usePaletteDrag({
 
 			// The spot the site last reported is for an earlier position, so the release asks for its own
 			const overSite = commit && !!latest && !!editingLayer.value?.sendPaletteDrag({ ...latest, keys, drop: true });
-			const target = overSite ? await waitForPaletteDrop() : null;
-			editingLayer.value?.sendPaletteDrag(null);
 
-			const list = target && blocks.lists.value.find((candidate) => candidate.key === target.key);
-			if (target && list) dropNewBlock(list, collection, target.index);
+			if (overSite) {
+				const timeout = setTimeout(() => onPaletteDrop(paletteTarget), PALETTE_DROP_TIMEOUT);
+
+				paletteDropWaiter = (target) => {
+					clearTimeout(timeout);
+					cancel = null;
+					paletteDropWaiter = null;
+					editingLayer.value?.sendPaletteDrag(null);
+					const list = target && blocks.lists.value.find((candidate) => candidate.key === target.key);
+					if (target && list) dropNewBlock(list, collection, target.index);
+				};
+
+				cancel = () => onPaletteDrop(null);
+				return;
+			}
+
+			editingLayer.value?.sendPaletteDrag(null);
 		};
 
-		const onUp = () => finish(true);
+		const onUp = (upEvent: PointerEvent) => {
+			if (upEvent.pointerId !== event.pointerId) return;
+			latest = { x: upEvent.clientX, y: upEvent.clientY };
+			finish(true);
+		};
 
 		window.addEventListener('pointermove', onMove);
 		window.addEventListener('pointerup', onUp);

@@ -262,7 +262,8 @@ export function useSiteBlocks({
 		if (!list) return;
 
 		// A move from a stale view of the list would drop or repeat rows, so the site is put back instead
-		const same = rows.length === list.rows.length && rows.every((row) => list.rows.includes(row));
+		const remaining = new Set(list.rows);
+		const same = rows.length === list.rows.length && rows.every((row) => remaining.delete(row));
 		if (same) reorder(list, rows);
 		else editingLayer.value?.sendRowOrder({ key: list.key, rows: [...list.rows] });
 	}
