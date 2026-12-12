@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useElementHover } from '@vueuse/core';
 import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui';
-import { useTemplateRef } from 'vue';
+import { onBeforeUnmount, useTemplateRef } from 'vue';
 import { useAiStore } from '../stores/use-ai';
 import AiConversation from './ai-conversation.vue';
 import AiMagicButton from './ai-magic-button.vue';
@@ -11,9 +11,11 @@ import { useSidebarStore } from '@/views/private/private-view/stores/sidebar';
 const sidebarStore = useSidebarStore();
 const aiStore = useAiStore();
 
-aiStore.onFocusInput(() => {
+const focusListener = aiStore.onFocusInput(() => {
 	aiStore.chatOpen = true;
 });
+
+onBeforeUnmount(focusListener.off);
 
 const aiSidebarCollapsibleTriggerContent = useTemplateRef('collapsible-trigger-content');
 

@@ -403,9 +403,11 @@ function useAiSidebar(isMobile: ComputedRef<boolean>) {
 		mobileDrawerOpen.value = false;
 	});
 
-	aiStore.onFocusInput(() => {
+	const focusListener = aiStore.onFocusInput(() => {
 		if (isMobile.value) mobileDrawerOpen.value = true;
 	});
+
+	onBeforeUnmount(focusListener.off);
 
 	const aiButtonRef = useTemplateRef<HTMLButtonElement>('ai-button');
 	const aiButtonHovering = useElementHover(aiButtonRef);

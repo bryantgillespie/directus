@@ -89,6 +89,7 @@ beforeEach(() => {
 	});
 
 	setActivePinia(pinia);
+	vi.mocked(useAiStore().onFocusInput).mockReturnValue({ off: vi.fn() });
 
 	mockPermissions();
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ListData } from '@directus/visual-editing/types';
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, ref } from 'vue';
 import BuilderConversation from './builder-conversation.vue';
 import AiMagicButton from '@/ai/components/ai-magic-button.vue';
 import { useAiStore } from '@/ai/stores/use-ai';
@@ -39,9 +39,11 @@ const hoveredTab = ref<BuilderTab | null>(null);
 
 const aiAvailable = computed(() => props.tabs.tabs.value.some((tab) => tab.value === 'ai'));
 
-useAiStore().onFocusInput(() => {
+const focusListener = useAiStore().onFocusInput(() => {
 	if (aiAvailable.value) props.tabs.open('ai');
 });
+
+onBeforeUnmount(focusListener.off);
 
 /** Captures the pointer so the drag keeps going over the site's frame */
 function onResizeStart(event: PointerEvent) {
