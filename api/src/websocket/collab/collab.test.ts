@@ -1,3 +1,4 @@
+import { ForbiddenError } from '@directus/errors';
 import { SchemaBuilder } from '@directus/schema-builder';
 import { type WebSocketClient } from '@directus/types';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -210,10 +211,11 @@ describe('CollabHandler', () => {
 
 		test.each([
 			['created', 'create', false, true, true],
+			['create only', 'create', false, true, true],
 			['existing but unreadable', 'create', true, true, false],
 			['only updated', 'update', false, true, false],
 			['no create permission', 'create', false, false, false],
-		] as const)('draft block join: %s', async (_, action, exists, canCreate, allowed) => {
+		] as const)('draft block join: %s', async (scenario, action, exists, canCreate, allowed) => {
 			const schema = new SchemaBuilder()
 				.collection('pages', (c) => {
 					c.field('id').id();
@@ -226,12 +228,16 @@ describe('CollabHandler', () => {
 				.build();
 
 			vi.mocked(getSchema).mockResolvedValue(schema);
-			vi.mocked(validateItemAccess).mockImplementation(async ({ collection }) => ({
-				accessAllowed: collection !== 'block',
-			}));
+
+			vi.mocked(validateItemAccess).mockImplementation(async ({ collection }) => {
+				if (scenario === 'create only' && collection === 'block') throw new ForbiddenError();
+				return { accessAllowed: collection !== 'block' };
+			});
+
 			vi.mocked(getDatabase).mockReturnValue((() => ({
 				where: () => ({ first: async () => (exists ? { id: 1 } : undefined) }),
 			})) as any);
+
 			vi.mocked(getService).mockReturnValue({
 				readOne: async () => ({
 					collection: 'pages',
@@ -239,9 +245,11 @@ describe('CollabHandler', () => {
 					delta: { blocks: { [action]: [{ collection: 'block', item: { id: 1 } }] } },
 				}),
 			} as any);
+
 			vi.mocked(verifyPermissions).mockImplementation(async (_, __, id, action) =>
 				canCreate && action === 'create' && id === null ? ['title'] : [],
 			);
+
 			const room = {
 				join: vi.fn(),
 				draftCreated: false,
@@ -250,7 +258,9 @@ describe('CollabHandler', () => {
 				hasClient: () => true,
 				focus: () => true,
 			};
+
 			vi.mocked(handler.roomManager.createRoom).mockResolvedValue(room as any);
+
 			const join = handler.onJoin(mockClient, {
 				action: 'join',
 				collection: 'block',
@@ -416,6 +426,49 @@ describe('CollabHandler', () => {
 			expect(mockRoom.focus).toHaveBeenCalledWith(mockClient, 'title');
 			expect(handler.messenger.handleError).not.toHaveBeenCalled();
 		});
+	});
+
+	test('requires both read and update on the JSON field for path focus and typing', async () => {
+		const field = 'blocks.a.headline';
+
+		const schema = new SchemaBuilder()
+			.collection('pages', (c) => {
+				c.field('id').id();
+				c.field('blocks').json();
+			})
+			.build();
+
+		vi.mocked(getSchema).mockResolvedValue(schema);
+
+		const room = {
+			collection: 'pages',
+			item: 1,
+			hasClient: () => true,
+			focus: vi.fn().mockResolvedValue(true),
+			getFocusByUser: () => field,
+			update: vi.fn(),
+		};
+
+		vi.mocked(handler.roomManager.getRoom).mockResolvedValue(room as any);
+		const focus = () => handler.onFocus(mockClient, { action: 'focus', room: 'page', field } as any);
+
+		const type = () =>
+			handler.onUpdate(mockClient, { action: 'update', room: 'page', field, changes: 'Typing' } as any);
+
+		for (const denied of ['read', 'update']) {
+			vi.mocked(verifyPermissions).mockImplementation(async (_, __, ___, action) =>
+				action === denied ? [] : ['blocks'],
+			);
+
+			await expect(focus()).rejects.toThrow();
+			await expect(type()).rejects.toThrow();
+		}
+
+		vi.mocked(verifyPermissions).mockResolvedValue(['blocks']);
+		await focus();
+		await type();
+		expect(room.focus).toHaveBeenCalledWith(mockClient, field);
+		expect(room.update).toHaveBeenCalledWith(mockClient, { [field]: 'Typing' });
 	});
 
 	describe('onUpdate', () => {

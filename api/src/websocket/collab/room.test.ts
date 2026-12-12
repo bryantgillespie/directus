@@ -1620,6 +1620,7 @@ describe('versioned room', () => {
 		await room.ensureInitialized();
 		await room.join(mockWebSocketClient({ uid: 'abc' }));
 		mockData.set(`${uid}:changes`, { 'blocks.a.title': 'Saved', 'blocks.b.title': 'Typing' });
+
 		vi.mocked(getService).mockReturnValue({
 			readOne: async () => ({
 				delta: {
@@ -1630,8 +1631,10 @@ describe('versioned room', () => {
 				},
 			}),
 		} as any);
+
 		await room.onUpdateHandler({ keys: [version] });
 		expect(mockData.get(`${uid}:changes`)).toEqual({ 'blocks.b.title': 'Typing' });
+
 		expect(mockMessenger.sendClient).toHaveBeenCalledWith(
 			'abc',
 			expect.objectContaining({ action: 'discard', fields: ['blocks.a.title'] }),

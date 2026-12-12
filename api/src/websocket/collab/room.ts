@@ -261,6 +261,7 @@ export class Room {
 				})();
 
 				const savedPaths: string[] = [];
+
 				const clients = await this.store(async (store) => {
 					let changes = await store.get('changes');
 
@@ -273,7 +274,14 @@ export class Room {
 
 								for (let index = 0; index < steps.length; index += 2) {
 									const row = Array.isArray(saved) && saved.find((entry) => String(entry?.id) === steps[index]);
-									saved = row?.[steps[index + 1]!];
+
+									if (!row) {
+										saved = undefined;
+										break;
+									}
+
+									if (!(steps[index + 1]! in row)) return true;
+									saved = row[steps[index + 1]!];
 								}
 
 								if (saved !== undefined && !isEqual(value, saved)) return true;
@@ -423,13 +431,13 @@ export class Room {
 		}
 	}
 
-	/** The item that owns the room's draft, read once */
 	private visibleFields(client: PermissionClient, schema: SchemaOverview, knex: Knex) {
 		return this.draftCreated
 			? verifyPermissions(client.accountability, this.collection, null, 'create', { schema, knex })
 			: verifyPermissions(client.accountability, this.collection, this.item, 'read', { schema, knex });
 	}
 
+	/** The item that owns the room's draft, read once */
 	private scopeOwner: Promise<{ collection: string; item: PrimaryKey | null } | null> | undefined;
 
 	/**

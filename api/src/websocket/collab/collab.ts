@@ -378,7 +378,11 @@ export class CollabHandler {
 					primaryKeys: schema.collections[message.collection]?.singleton ? [] : [message.item!],
 				},
 				{ knex: db, schema },
-			);
+			).catch((error) => {
+				// A creator can have no read permission at all on the block collection.
+				if (message.scope && error instanceof ForbiddenError) return { accessAllowed: false };
+				throw error;
+			});
 
 			if (!accessAllowed && !message.scope) throw new ForbiddenError();
 
@@ -427,6 +431,7 @@ export class CollabHandler {
 						item,
 						createdOnly: true,
 					});
+
 					if (!created.length) throw new ForbiddenError();
 
 					// A failed read can also mean the row exists but is private.
@@ -436,6 +441,7 @@ export class CollabHandler {
 						knex: db,
 						schema,
 					});
+
 					if (!fields?.length) throw new ForbiddenError();
 					draftCreated = true;
 				}

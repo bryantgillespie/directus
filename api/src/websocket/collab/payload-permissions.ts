@@ -202,12 +202,15 @@ async function processPermissions(
 					const parts = key.split('.');
 
 					if (field?.type === 'json' && parts.length >= 3 && parts.length % 2 === 1 && parts.every(Boolean)) {
+						const action = direction === 'inbound' ? 'update' : 'read';
 						const create = context.draftCreated || (direction === 'inbound' && itemId == null);
+
 						const allowed = await getPermissions(
 							collection,
 							create ? null : (itemId ?? null),
-							create ? 'create' : direction === 'inbound' ? 'update' : 'read',
+							create ? 'create' : action,
 						);
+
 						const sensitive = field.special?.some(
 							(flag) => flag === 'conceal' || flag === 'hash' || flag === 'encrypt',
 						);

@@ -154,6 +154,7 @@ test('only shares fields a recipient can create on a draft-only block', async ()
 	vi.mocked(verifyPermissions).mockImplementation(async (_, __, id, action) =>
 		action === 'create' && id === null ? ['title'] : [],
 	);
+
 	expect(
 		await sanitizePayload({ title: 'New', status: 'draft' }, 'articles', {
 			...mockContext,
