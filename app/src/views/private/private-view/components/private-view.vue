@@ -14,6 +14,7 @@ export interface PrivateViewProps {
 
 	/** Where to navigate to on back button click. Defaults to browser history (back) when omitted. */
 	backTo?: string;
+	hideSidebar?: boolean;
 }
 </script>
 

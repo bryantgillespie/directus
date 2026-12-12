@@ -3,7 +3,7 @@ import { useElementSize } from '@directus/composables';
 import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
 import { SplitPanel } from '@directus/vue-split-panel';
-import { computed, type CSSProperties, ref, useSlots, watch } from 'vue';
+import { computed, type CSSProperties, ref, useSlots, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LivePreviewHeaderButton from './live-preview-header-button.vue';
@@ -46,6 +46,7 @@ const {
 	sidebarSize,
 	sidebarCollapsed = true,
 	sidebarDisabled = false,
+	showFieldsToggle = false,
 	devicePresets = false,
 	canBuild = false,
 	centered = false,
@@ -70,6 +71,7 @@ const {
 	sidebarSize?: number;
 	sidebarCollapsed?: boolean;
 	sidebarDisabled?: boolean;
+	showFieldsToggle?: boolean;
 	/** Mobile, tablet, and desktop buttons with an "Auto" zoom that fits the site to the available space */
 	devicePresets?: boolean;
 	/** Shows the builder button, which asks for the full-width preview (see `full-width`) */
@@ -164,6 +166,10 @@ const builder = computed(
 		!overlayProvided.value &&
 		livePreviewSize.width.value >= BUILDER_MIN_WIDTH,
 );
+
+defineExpose({ builder });
+
+const siteBlockLayer = useTemplateRef('site-block-layer');
 
 // The builder looks like the visual editor, device sizes and all
 const presets = computed(() => devicePresets || builder.value);
@@ -636,6 +642,14 @@ function useUrls() {
 				<VIcon name="devices" />
 			</LivePreviewHeaderButton>
 			<slot name="append-header" />
+			<LivePreviewHeaderButton
+				v-if="showFieldsToggle || (builder && siteBlockLayer?.hasBlocks)"
+				v-tooltip.bottom.start="$t('toggle_fields_panel')"
+				:active="!sidebarCollapsed"
+				@click="emit('update:sidebarCollapsed', !sidebarCollapsed)"
+			>
+				<VIcon :name="sidebarCollapsed ? 'right_panel_open' : 'right_panel_close'" outline />
+			</LivePreviewHeaderButton>
 		</div>
 
 		<VInfo v-if="!frameSrc" :title="$t('no_url')" icon="edit_square" center>
@@ -727,6 +741,7 @@ function useUrls() {
 						<slot name="overlay" :frame-el :frame-src :zoom />
 						<SiteBlockLayer
 							v-if="visualEditingEnabled && !overlayProvided"
+							ref="site-block-layer"
 							:frame-el="frameEl"
 							:frame-src="frameSrc"
 							:zoom
@@ -735,6 +750,7 @@ function useUrls() {
 							:can-use-draft="blocksCanUseDraft"
 							:before-write="beforeBlockWrite"
 							:panels="builderPanels"
+							@open-fields="emit('update:sidebarCollapsed', false)"
 							@saved="(data) => emit('saved', data)"
 							@switch-version="onSwitchVersion"
 							@blocks-saved="emit('blocksSaved')"
@@ -744,7 +760,7 @@ function useUrls() {
 				<slot name="notifications" />
 			</div>
 
-			<div v-if="builder" ref="builderEndEl" class="builder-panel end" />
+			<div v-if="builder" v-show="!sidebarCollapsed" ref="builderEndEl" class="builder-panel end" />
 		</div>
 	</div>
 </template>

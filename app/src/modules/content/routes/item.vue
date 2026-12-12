@@ -15,6 +15,7 @@ import {
 	ref,
 	toRefs,
 	unref,
+	useTemplateRef,
 	watch,
 } from 'vue';
 import { useI18n } from 'vue-i18n';
@@ -455,6 +456,8 @@ const { previewUrl, previewConfigured, fetchTemplateValues } = usePreviewUrl(
 	currentVersion,
 );
 
+const livePreview = useTemplateRef('live-preview');
+const fieldsCollapsed = ref(false);
 const livePreviewFullWidth = useLocalStorage<boolean>('live-preview-full-width', false);
 const livePreviewMode = useLocalStorage<'split' | 'popup'>('live-preview-mode', null);
 const livePreviewSizeDefault = 50;
@@ -522,30 +525,30 @@ watch(previewUrl, (url) => {
 	if (!url) livePreviewFullWidth.value = false;
 });
 
-// The full-width preview is a page builder (outline, page, block fields), so it takes the nav's space too, and gives
-// it back after
 const navBarStore = useNavBarStore();
-let navCollapsedForPreview = false;
 
 watch(
 	() => livePreviewActive.value && livePreviewFullWidth.value && !isMobile.value,
-	(full) => {
-		if (full && !navBarStore.collapsed) {
-			navBarStore.collapse();
-			navCollapsedForPreview = true;
-		} else if (!full) {
-			restoreNavBar();
-		}
+	(full, _, onCleanup) => {
+		if (!full) return;
+
+		const wasCollapsed = navBarStore.collapsed;
+		navBarStore.collapse();
+
+		const stop = watch(
+			() => navBarStore.collapsed,
+			(collapsed) => {
+				if (!collapsed && livePreview.value?.builder) navBarStore.collapse();
+			},
+		);
+
+		onCleanup(() => {
+			stop();
+			if (!wasCollapsed) navBarStore.expand();
+		});
 	},
 	{ immediate: true },
 );
-
-onBeforeUnmount(restoreNavBar);
-
-function restoreNavBar() {
-	if (navCollapsedForPreview) navBarStore.expand();
-	navCollapsedForPreview = false;
-}
 
 let popupWindow: Window | null = null;
 
@@ -1113,6 +1116,7 @@ function useAutoSwitchToDraft() {
 		v-else
 		:title
 		:show-back="!collectionInfo.meta?.singleton"
+		:hide-sidebar="livePreview?.builder"
 		:back-to="backRoute"
 		:icon="collectionInfo.meta?.singleton ? collectionInfo.icon : undefined"
 	>
@@ -1357,6 +1361,8 @@ function useAutoSwitchToDraft() {
 			<template #end>
 				<LivePreview
 					v-if="livePreviewActive && previewUrl"
+					ref="live-preview"
+					v-model:sidebar-collapsed="fieldsCollapsed"
 					:url="previewUrl"
 					:version="currentVersion"
 					:can-enable-visual-editing="visualEditingEnabled"

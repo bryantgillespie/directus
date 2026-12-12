@@ -8,8 +8,9 @@ import { BREAKPOINTS } from '@/constants';
 import { useNavBarStore } from '@/views/private/private-view/stores/nav-bar';
 import { useSidebarStore } from '@/views/private/private-view/stores/sidebar';
 
-const { section } = defineProps<{
+const { section, hideSidebar } = defineProps<{
 	section: 'navigation' | 'module-navigation' | 'main-content' | 'sidebar';
+	hideSidebar?: boolean;
 }>();
 
 const { t } = useI18n();
@@ -61,7 +62,11 @@ const allItems = [
 	},
 ];
 
-const items = computed(() => allItems.filter((item) => item.key !== section));
+const items = computed(() =>
+	allItems.filter(
+		(item) => item.key !== section && !(hideSidebar && (item.key === 'sidebar' || item.key === 'module-navigation')),
+	),
+);
 </script>
 
 <template>

@@ -11,6 +11,10 @@ import { useSidebarStore } from '@/views/private/private-view/stores/sidebar';
 const sidebarStore = useSidebarStore();
 const aiStore = useAiStore();
 
+aiStore.onFocusInput(() => {
+	aiStore.chatOpen = true;
+});
+
 const aiSidebarCollapsibleTriggerContent = useTemplateRef('collapsible-trigger-content');
 
 const hovering = useElementHover(aiSidebarCollapsibleTriggerContent);

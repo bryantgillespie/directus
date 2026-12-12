@@ -2,7 +2,6 @@
 import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import { computed, provide, ref, toRef, useTemplateRef, watch } from 'vue';
-import { useAiStore } from '@/ai/stores/use-ai';
 import VDrawer from '@/components/v-drawer.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
@@ -41,6 +40,7 @@ const emit = defineEmits<{
 	switchVersion: [key: ContentVersion['key'], onSwitched: () => void];
 	/** A block change was saved into the page's draft */
 	blocksSaved: [];
+	openFields: [];
 }>();
 
 const editingLayer = useTemplateRef<InstanceType<typeof EditingLayer>>('editing-layer');
@@ -65,7 +65,10 @@ const site = useSiteBlocks({
 	editingLayer,
 	version: toRef(props, 'version'),
 	pageTitle: ref(null),
-	openRow: () => (drawerOpen.value = true),
+	openRow: () => {
+		if (props.panels) emit('openFields');
+		drawerOpen.value = true;
+	},
 });
 
 const target = site.blockTarget;
@@ -78,7 +81,6 @@ watch(target, (value) => {
 const { creating, creatingActive, fieldsTarget } = site;
 
 const serverStore = useServerStore();
-const aiStore = useAiStore();
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
 
 const builderTabs = useBuilderTabs({ hasBlocks, aiEnabled: computed(() => !!serverStore.info.ai_enabled) });
@@ -96,11 +98,7 @@ watch(
 	},
 );
 
-// The item page keeps its assistant in its sidebar, so the AI tab opens it there
-function openAssistant() {
-	aiStore.chatOpen = true;
-	aiStore.focusInput();
-}
+defineExpose({ hasBlocks });
 </script>
 
 <template>
@@ -130,12 +128,11 @@ function openAssistant() {
 	/>
 
 	<template v-if="panels">
-		<Teleport v-if="hasBlocks" :to="panels.start">
+		<Teleport v-if="builderTabs.tabs.value.length" :to="panels.start">
 			<BuilderLeftPanel
 				:tabs="builderTabs"
 				:blocks
 				:palette-drag="paletteDrag"
-				:on-ai-tab="openAssistant"
 				@add="site.onAdd"
 				@palette-drag-start="onPaletteDragStart"
 				@select="site.onSelectRow"

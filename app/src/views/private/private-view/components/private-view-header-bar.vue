@@ -14,12 +14,15 @@ const props = defineProps<{
 	iconColor?: string;
 	showBack?: boolean;
 	backTo?: string;
+	hideSidebar?: boolean;
 }>();
 
 const navBarStore = useNavBarStore();
 const sidebarStore = useSidebarStore();
 
 const showNavToggle = computed(() => {
+	if (props.hideSidebar) return false;
+
 	if (props.inlineNav) {
 		return navBarStore.collapsed;
 	}
@@ -77,6 +80,7 @@ const showNavToggle = computed(() => {
 			</PrivateViewHeaderBarActions>
 
 			<PrivateViewHeaderBarActionButton
+				v-if="!hideSidebar"
 				v-tooltip.bottom="$t('toggle_sidebar')"
 				class="sidebar-toggle"
 				:icon="sidebarStore.collapsed ? 'right_panel_open' : 'right_panel_close'"

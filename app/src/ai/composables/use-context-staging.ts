@@ -176,7 +176,6 @@ export function useContextStaging() {
 		}
 
 		notify({ title: t('ai.element_staged') });
-		aiStore.chatOpen = true;
 		aiStore.focusInput();
 		return true;
 	}

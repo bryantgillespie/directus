@@ -8,7 +8,6 @@ import { isNil, uniqBy } from 'lodash-es';
 import { computed, type ComputedRef, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
-import AiConversation from '@/ai/components/ai-conversation.vue';
 import AiMagicButton from '@/ai/components/ai-magic-button.vue';
 import { useAiStore } from '@/ai/stores/use-ai';
 import { useAiContextStore } from '@/ai/stores/use-ai-context';
@@ -24,6 +23,7 @@ import VersionChip from '@/modules/content/components/version-chip.vue';
 import BlockCollab from '@/modules/visual/components/block-collab.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
+import BuilderConversation from '@/modules/visual/components/builder-conversation.vue';
 import BuilderLeftPanel from '@/modules/visual/components/builder-left-panel.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import NewPageButton from '@/modules/visual/components/new-page-button.vue';
@@ -404,11 +404,7 @@ function useAiSidebar(isMobile: ComputedRef<boolean>) {
 	});
 
 	aiStore.onFocusInput(() => {
-		if (isMobile.value) {
-			mobileDrawerOpen.value = true;
-		} else {
-			builderTabs.open('ai');
-		}
+		if (isMobile.value) mobileDrawerOpen.value = true;
 	});
 
 	const aiButtonRef = useTemplateRef<HTMLButtonElement>('ai-button');
@@ -497,6 +493,7 @@ function useVersionSelection() {
 			:sidebar-size="sidebarSize"
 			:sidebar-collapsed="splitterCollapsed || !hasBlocks"
 			:sidebar-disabled="isMobile"
+			:show-fields-toggle="!isMobile && hasBlocks"
 			hide-refresh-button
 			hide-popup-button
 			centered
@@ -594,15 +591,6 @@ function useVersionSelection() {
 					@click="isMobile ? (mobileDrawerOpen = !mobileDrawerOpen) : builderTabs.toggle('ai')"
 				>
 					<AiMagicButton class="ai-magic-button" :animate="aiButtonHovering" />
-				</LivePreviewHeaderButton>
-
-				<LivePreviewHeaderButton
-					v-if="!isMobile && hasBlocks"
-					v-tooltip.bottom.start="$t('toggle_fields_panel')"
-					:active="!sidebarCollapsed"
-					@click="sidebarCollapsed = !sidebarCollapsed"
-				>
-					<VIcon :name="sidebarCollapsed ? 'right_panel_open' : 'right_panel_close'" outline />
 				</LivePreviewHeaderButton>
 			</template>
 
@@ -707,9 +695,7 @@ function useVersionSelection() {
 		/>
 
 		<Teleport v-if="serverStore.info.ai_enabled" defer :to="teleportTarget">
-			<aside class="ai-sidebar">
-				<AiConversation />
-			</aside>
+			<BuilderConversation />
 		</Teleport>
 	</div>
 </template>
@@ -735,18 +721,6 @@ function useVersionSelection() {
 .ai-magic-button {
 	block-size: 1.25rem;
 	inline-size: 1.25rem;
-}
-
-.ai-sidebar {
-	block-size: 100%;
-	inline-size: 100%;
-	padding: var(--sidebar-section-content-padding);
-	background-color: var(--theme--sidebar--background);
-	font-family: var(--theme--sidebar--font-family);
-	display: flex;
-	flex-direction: column;
-
-	/* Border set by parent element; hidden on mobile */
 }
 
 .spacer {

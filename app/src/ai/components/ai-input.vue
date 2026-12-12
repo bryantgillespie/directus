@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, useTemplateRef } from 'vue';
+import { computed, nextTick, onUnmounted, useTemplateRef } from 'vue';
 import { useAiStore } from '../stores/use-ai';
 import { useAiContextStore } from '../stores/use-ai-context';
 import AiContextMenu from './ai-context-menu.vue';
@@ -13,7 +13,8 @@ const contextStore = useAiContextStore();
 const textareaComponent = useTemplateRef<InstanceType<typeof AiTextarea>>('textarea-component');
 
 // Listen for focus requests from other components
-const unsubscribeFocus = aiStore.onFocusInput(() => {
+const unsubscribeFocus = aiStore.onFocusInput(async () => {
+	await nextTick();
 	textareaComponent.value?.focus();
 });
 

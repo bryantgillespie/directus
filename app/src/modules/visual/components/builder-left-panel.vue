@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { ListData } from '@directus/visual-editing/types';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
+import BuilderConversation from './builder-conversation.vue';
 import AiMagicButton from '@/ai/components/ai-magic-button.vue';
+import { useAiStore } from '@/ai/stores/use-ai';
 import VIcon from '@/components/v-icon/v-icon.vue';
 import BlockOutline from '@/modules/visual/components/block-outline.vue';
 import BlockPalette from '@/modules/visual/components/block-palette.vue';
@@ -21,8 +23,6 @@ const props = defineProps<{
 	blocks: ReturnType<typeof useBlockLists>;
 	/** A block type being dragged from the palette, shown under the pointer */
 	paletteDrag: { label: string; x: number; y: number } | null;
-	/** Replaces the AI tab's panel, e.g. to open the assistant somewhere else */
-	onAiTab?: () => void;
 }>();
 
 const emit = defineEmits<{
@@ -37,10 +37,11 @@ const emit = defineEmits<{
 
 const hoveredTab = ref<BuilderTab | null>(null);
 
-function onTabClick(tab: BuilderTab) {
-	if (tab === 'ai' && props.onAiTab) props.onAiTab();
-	else props.tabs.toggle(tab);
-}
+const aiAvailable = computed(() => props.tabs.tabs.value.some((tab) => tab.value === 'ai'));
+
+useAiStore().onFocusInput(() => {
+	if (aiAvailable.value) props.tabs.open('ai');
+});
 
 /** Captures the pointer so the drag keeps going over the site's frame */
 function onResizeStart(event: PointerEvent) {
@@ -73,8 +74,10 @@ function onResizeStart(event: PointerEvent) {
 			v-tooltip.right="tab.label"
 			type="button"
 			class="rail-button"
-			:class="{ active: tab.value === 'ai' && onAiTab ? false : tabs.isOpen(tab.value) }"
-			@click="onTabClick(tab.value)"
+			:class="{ active: tabs.isOpen(tab.value) }"
+			:aria-label="tab.label"
+			:aria-pressed="tabs.isOpen(tab.value)"
+			@click="tabs.toggle(tab.value)"
 			@mouseenter="hoveredTab = tab.value"
 			@mouseleave="hoveredTab = null"
 		>
@@ -120,7 +123,7 @@ function onResizeStart(event: PointerEvent) {
 		</template>
 
 		<div v-show="tabs.active.value === 'ai'" class="ai-outlet">
-			<slot name="ai" />
+			<slot v-if="aiAvailable" name="ai"><BuilderConversation /></slot>
 		</div>
 
 		<div

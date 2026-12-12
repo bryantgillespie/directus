@@ -53,7 +53,7 @@ const teleportTarget = computed(() => (isMobile.value ? '#sidebar-mobile-outlet'
 
 <template>
 	<div ref="content-el" v-bind="$attrs" class="content">
-		<PrivateViewHeaderBar :title :inline-nav :icon :icon-color :show-back :back-to>
+		<PrivateViewHeaderBar :title :inline-nav :icon :icon-color :show-back :back-to :hide-sidebar>
 			<template #actions:prepend><slot name="actions:prepend" /></template>
 			<template #actions><slot name="actions" /></template>
 			<template #actions:primary><slot name="actions:primary" /></template>
@@ -80,8 +80,8 @@ const teleportTarget = computed(() => (isMobile.value ? '#sidebar-mobile-outlet'
 			divider-hit-area="4px"
 			:transition-duration="125"
 			class="main-split"
-			:class="{ 'nav-collapsed': navBarStore.collapsed }"
-			:disabled="isMobile"
+			:class="{ 'nav-collapsed': navBarStore.collapsed, 'sidebar-hidden': hideSidebar }"
+			:disabled="hideSidebar || isMobile"
 		>
 			<template #start>
 				<div ref="scroll-container" class="scrolling-container" :class="{ 'flex-layout': livePreviewActive }">
@@ -97,7 +97,7 @@ const teleportTarget = computed(() => (isMobile.value ? '#sidebar-mobile-outlet'
 				<PrivateViewResizeHandle />
 			</template>
 
-			<template #end>
+			<template v-if="!hideSidebar" #end>
 				<div v-show="!isMobile" id="sidebar-desktop-outlet" class="sidebar-outlet" />
 				<PrivateViewDrawer
 					:collapsed="isMobile ? sidebarStore.collapsed : true"
@@ -110,7 +110,7 @@ const teleportTarget = computed(() => (isMobile.value ? '#sidebar-mobile-outlet'
 			</template>
 		</SplitPanel>
 
-		<Teleport defer :to="teleportTarget">
+		<Teleport v-if="!hideSidebar" defer :to="teleportTarget">
 			<SkipMenu section="sidebar" />
 			<PrivateViewSidebar id="sidebar" :class="{ 'mobile-sidebar': isMobile }">
 				<template #sidebar><slot name="sidebar" /></template>
@@ -145,6 +145,20 @@ const teleportTarget = computed(() => (isMobile.value ? '#sidebar-mobile-outlet'
 	border-start-start-radius: var(--theme--border-radius);
 	overflow: hidden;
 	background: var(--theme--background);
+
+	&.sidebar-hidden {
+		display: block;
+
+		> :deep(.sp-end),
+		> :deep(.sp-divider) {
+			display: none;
+		}
+
+		> :deep(.sp-start) {
+			block-size: 100%;
+			border-inline-end: none;
+		}
+	}
 
 	&.nav-collapsed {
 		border-inline-start: none;
