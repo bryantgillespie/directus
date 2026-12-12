@@ -50,6 +50,26 @@ afterEach(() => {
 });
 
 describe('IFrame source', () => {
+	it('observes the replacement frame after an invalid URL and disconnects on exit', async () => {
+		const observe = vi.spyOn(ResizeObserver.prototype, 'observe');
+		const disconnect = vi.spyOn(ResizeObserver.prototype, 'disconnect');
+
+		try {
+			const wrapper = mount(LivePreview, { global, props: { url: 'https://example.com' } });
+			await wrapper.vm.$nextTick();
+			expect(observe).toHaveBeenCalledWith(wrapper.get('.resize-handle').element);
+			await wrapper.setProps({ invalidUrl: true });
+			expect(disconnect).toHaveBeenCalledOnce();
+			await wrapper.setProps({ invalidUrl: false });
+			expect(observe).toHaveBeenLastCalledWith(wrapper.get('.resize-handle').element);
+			wrapper.unmount();
+			expect(disconnect).toHaveBeenCalledTimes(2);
+		} finally {
+			observe.mockRestore();
+			disconnect.mockRestore();
+		}
+	});
+
 	it('updates when both url and dynamicUrl props change', async () => {
 		const wrapper = mount(LivePreview, {
 			global,

@@ -3,7 +3,7 @@ import { useElementSize } from '@directus/composables';
 import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
 import { SplitPanel } from '@directus/vue-split-panel';
-import { computed, type CSSProperties, nextTick, onMounted, ref, useSlots, watch } from 'vue';
+import { computed, type CSSProperties, ref, useSlots, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import LivePreviewHeaderButton from './live-preview-header-button.vue';
@@ -97,7 +97,6 @@ const { t } = useI18n();
 const route = useRoute();
 const router = useRouter();
 const slots = useSlots();
-useResizeObserver();
 
 const { urls, frameSrc, urlDisplay, multipleUrls, dynamicUrlIncluded, matchesDynamicUrl, selectUrl } = useUrls();
 const { visualEditingEnabled, showEditableElements, openInVisualEditor } = useVisualEditing();
@@ -130,6 +129,26 @@ const hasSidebar = computed(() => !!slots.sidebar);
 
 const livePreviewEl = ref<HTMLElement>();
 const resizeHandle = ref<HTMLDivElement>();
+
+watch(resizeHandle, (handle, _, onCleanup) => {
+	if (!handle) return;
+
+	const observer = new ResizeObserver(() => {
+		if (resizeHandle.value !== handle) return;
+		const measuredWidth = handle.offsetWidth;
+		const measuredHeight = handle.offsetHeight;
+		displayWidth.value = measuredWidth;
+		displayHeight.value = measuredHeight;
+
+		if (fullscreen.value || fitToCanvas.value) return;
+		width.value = measuredWidth;
+		height.value = measuredHeight;
+	});
+
+	observer.observe(handle);
+	onCleanup(() => observer.disconnect());
+});
+
 const frameEl = ref<HTMLIFrameElement>();
 
 const livePreviewSize = useElementSize(livePreviewEl);
@@ -362,38 +381,6 @@ function useVisualEditing() {
 
 	function openInVisualEditor() {
 		if (frameSrc.value) router.push(getUrlRoute(frameSrc.value));
-	}
-}
-
-function useResizeObserver() {
-	let observerInitialized = false;
-
-	onMounted(setResizeObserver);
-	watch(() => invalidUrl, changeUrlAfterInvalid);
-
-	async function changeUrlAfterInvalid(newInvalidUrl: boolean, oldInvalidUrl: boolean) {
-		if (!newInvalidUrl && oldInvalidUrl) {
-			await nextTick();
-			setResizeObserver();
-		}
-	}
-
-	function setResizeObserver() {
-		if (observerInitialized || !resizeHandle.value) return;
-
-		new ResizeObserver(() => {
-			if (!resizeHandle.value) return;
-
-			displayWidth.value = resizeHandle.value.offsetWidth;
-			displayHeight.value = resizeHandle.value.offsetHeight;
-
-			if (width.value === undefined && height.value === undefined) return;
-
-			width.value = resizeHandle.value.offsetWidth;
-			height.value = resizeHandle.value.offsetHeight;
-		}).observe(resizeHandle.value);
-
-		observerInitialized = true;
 	}
 }
 
