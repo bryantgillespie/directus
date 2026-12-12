@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { Field, PrimaryKey } from '@directus/types';
+import type { ListData } from '@directus/visual-editing/types';
 import { isEqual } from 'lodash-es';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import VButton from '@/components/v-button.vue';
@@ -16,6 +17,7 @@ import { useCollab } from '@/composables/use-collab';
 import { ECHO_DELAY } from '@/modules/visual/composables/use-block-presence';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
+import type { ContentVersionMaybeNew } from '@/types/versions';
 import { unexpectedError } from '@/utils/unexpected-error';
 import ComparisonModal from '@/views/private/components/comparison/comparison-modal.vue';
 
@@ -29,6 +31,7 @@ const {
 	collab = true,
 	hiddenFields = [],
 	fieldDefinitions,
+	jsonList,
 	icon: iconName,
 	read,
 	save,
@@ -40,6 +43,7 @@ const {
 	hiddenFields?: string[];
 	/** The form's fields when they aren't a collection's, like a block's inside a JSON field */
 	fieldDefinitions?: Field[];
+	jsonList?: ListData;
 	icon?: string;
 	saving: boolean;
 	/** The last saved item; the form reloads only when it's this one */
@@ -77,7 +81,7 @@ const loading = ref(false);
 const unavailable = ref(false);
 
 const icon = computed(() => iconName ?? collectionsStore.getCollection(collection)?.meta?.icon ?? 'label');
-const hasEdits = computed(() => Object.keys(edits.value).length > 0);
+const hasEdits = computed(() => Object.keys(edits.value).some((key) => !jsonList || localFields.has(key)));
 /** Fields this user changed, as opposed to others' typing synced in */
 const localFields = new Set<string>();
 
@@ -90,9 +94,9 @@ const {
 	update: updateCollab,
 	clearCollidingChanges,
 } = useCollab(
-	computed(() => collection),
-	computed(() => primaryKey),
-	ref(null),
+	computed(() => jsonList?.collection ?? collection),
+	computed(() => jsonList?.item ?? primaryKey),
+	computed(() => (jsonList && scope ? ({ id: scope } as ContentVersionMaybeNew) : null)),
 	item,
 	edits,
 	onRemoteSave,
@@ -101,7 +105,9 @@ const {
 		focusItem: ref(true),
 		quiet: true,
 		onDelete: () => (unavailable.value = true),
-		scope: computed(() => (scope ? String(scope) : null)),
+		scope: computed(() => (!jsonList && scope ? String(scope) : null)),
+		entry: computed(() => (jsonList ? `${jsonList.field}.${primaryKey}` : null)),
+		localFields,
 	},
 );
 
@@ -115,7 +121,7 @@ watch(
 	(_, previous) => {
 		if (previous && previous[0] === collection && String(previous[1]) === String(primaryKey)) return;
 
-		const pending = Object.fromEntries(Object.entries(edits.value).filter(([key]) => localFields.has(key)));
+		const pending = localEdits();
 		if (previous && Object.keys(pending).length > 0) previous[2](pending);
 		localFields.clear();
 		load();
@@ -134,7 +140,7 @@ watch(
 		if (next === previous || (previous == null && !hadRoom)) return;
 
 		const stashKey = (draft: PrimaryKey | null) => `${collection}:${primaryKey}:${draft ?? ''}`;
-		const local = Object.fromEntries(Object.entries(edits.value).filter(([key]) => localFields.has(key)));
+		const local = localEdits();
 
 		if (Object.keys(local).length > 0) stashed.set(stashKey(previous), local);
 
@@ -155,7 +161,11 @@ watch(
 	},
 );
 
-watch(edits, (changes) => emit('preview', changes), { deep: true });
+function localEdits() {
+	return Object.fromEntries(Object.entries(edits.value).filter(([key]) => localFields.has(key)));
+}
+
+watch(edits, (changes) => emit('preview', jsonList ? localEdits() : changes), { deep: true });
 
 // Starts over from the saved values, but not for saves elsewhere like a reorder or another block
 watch(
@@ -234,15 +244,15 @@ const confirmDiscard = ref(false);
 
 /** Discarding clears everyone's unsaved edits on the item, so check first when others are on it */
 function discard() {
-	if (users.value.length > 1) confirmDiscard.value = true;
+	if (!jsonList && users.value.length > 1) confirmDiscard.value = true;
 	else discardConfirmed();
 }
 
 function discardConfirmed() {
 	confirmDiscard.value = false;
-	localFields.clear();
-	edits.value = {};
 	discardCollab();
+	localFields.clear();
+	if (!jsonList) edits.value = {};
 }
 
 /** Edits kept from the collision dialog are this user's to save */
@@ -253,7 +263,8 @@ function keepCollidingEdits(changes: Record<string, any>) {
 
 /** Typing during the save carries on: only values that are still what was sent count as saved */
 async function onSave() {
-	const sent = { ...edits.value };
+	const sent = jsonList ? localEdits() : { ...edits.value };
+
 	if (!(await save(sent))) return;
 
 	edits.value = Object.fromEntries(Object.entries(edits.value).filter(([key, value]) => !isEqual(value, sent[key])));

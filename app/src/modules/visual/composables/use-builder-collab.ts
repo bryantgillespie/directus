@@ -2,7 +2,7 @@ import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { ContentVersion, PrimaryKey } from '@directus/types';
 import type { ListData } from '@directus/visual-editing/types';
 import { uniqBy } from 'lodash-es';
-import { computed, type Ref, ref, watch } from 'vue';
+import { computed, type Ref, ref, shallowRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
@@ -26,7 +26,7 @@ export function useBuilderCollab({
 	version: Readonly<Ref<Pick<ContentVersion, 'key'> | null>>;
 	fieldsTarget: Readonly<Ref<{ collection: string; primaryKey: PrimaryKey } | null>>;
 	editingLayer: Readonly<Ref<InstanceType<typeof EditingLayer> | null>>;
-	sendPreview: (data: { collection: string; item: PrimaryKey; changes: Record<string, any> }) => void;
+	sendPreview: (data: { collection: string; item: PrimaryKey; changes: Record<string, any>; paths?: boolean }) => void;
 }) {
 	const { t } = useI18n();
 
@@ -36,7 +36,38 @@ export function useBuilderCollab({
 
 	const remoteSaves = ref(0);
 
+	/** The page's draft, if it has one. Its blocks are edited apart from their published rooms. */
+	const pageVersionId = ref<PrimaryKey | null>(null);
+	/** The page's draft while the published page is open, so the editor can see who's in it */
+	const draftVersionId = ref<PrimaryKey | null>(null);
+
+	/**
+	 * The draft block edits land in, for their typing to share its room: the open draft, or on a published view
+	 * whose edits go to the draft, that draft. Published edits stay in the published rooms.
+	 */
+	const blockScope = computed(() => {
+		if (pageVersionId.value) return pageVersionId.value;
+		const root = rootList.value;
+		return root && blocks.savesToDraft(root) ? draftVersionId.value : null;
+	});
+
+	/** A published view whose first edit creates the draft has no room yet that matches where typing would land */
+	const blockRoomsOff = computed(() => {
+		const root = rootList.value;
+		return !!root && !pageVersionId.value && !draftVersionId.value && blocks.savesToDraft(root);
+	});
+
+	const pageState = shallowRef<BlockRoomState | null>(null);
+	const otherPageState = shallowRef<BlockRoomState | null>(null);
+
 	const presence = useBlockPresence({
+		scope: () => blockScope.value,
+		page: () => {
+			const root = rootList.value;
+			if (!root || blockRoomsOff.value) return null;
+			const state = blockScope.value === pageVersionId.value ? pageState.value : otherPageState.value;
+			return state ? { root, state } : null;
+		},
 		blocks,
 		panelItem,
 		sendPresence: (data) => editingLayer.value?.sendPresence(data),
@@ -49,11 +80,6 @@ export function useBuilderCollab({
 			remoteSaves.value++;
 		},
 	});
-
-	/** The page's draft, if it has one. Its blocks are edited apart from their published rooms. */
-	const pageVersionId = ref<PrimaryKey | null>(null);
-	/** The page's draft while the published page is open, so the editor can see who's in it */
-	const draftVersionId = ref<PrimaryKey | null>(null);
 
 	watch(
 		[rootList, version, blocks.saving, remoteSaves],
@@ -78,22 +104,6 @@ export function useBuilderCollab({
 	);
 
 	/**
-	 * The draft block edits land in, for their typing to share its room: the open draft, or on a published view
-	 * whose edits go to the draft, that draft. Published edits stay in the published rooms.
-	 */
-	const blockScope = computed(() => {
-		if (pageVersionId.value) return pageVersionId.value;
-		const root = rootList.value;
-		return root && blocks.savesToDraft(root) ? draftVersionId.value : null;
-	});
-
-	/** A published view whose first edit creates the draft has no room yet that matches where typing would land */
-	const blockRoomsOff = computed(() => {
-		const root = rootList.value;
-		return !!root && !pageVersionId.value && !draftVersionId.value && blocks.savesToDraft(root);
-	});
-
-	/**
 	 * An open draft that doesn't exist yet is created, so its typing has a room apart from the published page's
 	 * from the start. Two editors can race to create it, so a failed create looks again.
 	 */
@@ -114,9 +124,6 @@ export function useBuilderCollab({
 			return { collection: root.collection, item: root.item, version: draftVersionId.value, published: false };
 		return null;
 	});
-
-	const pageState = ref<BlockRoomState | null>(null);
-	const otherPageState = ref<BlockRoomState | null>(null);
 
 	/** Everyone on the page in either mode. Both page rooms have everyone, since each editor joins both. */
 	const headerUsers = computed(() =>

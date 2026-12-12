@@ -1,4 +1,4 @@
-import type { ClientID } from '@directus/types';
+import type { ClientID, PrimaryKey } from '@directus/types';
 import { ITEM_FOCUS } from '@directus/types';
 import type { InlineInputData, PresenceData, PresenceUser } from '@directus/visual-editing/types';
 import { isEqual, uniqBy } from 'lodash-es';
@@ -35,16 +35,25 @@ export const ECHO_DELAY = 1500;
  */
 export function useBlockPresence({
 	blocks,
+	scope,
+	page,
 	panelItem,
 	sendPresence,
 	sendPreview,
 	refreshCanvas,
 }: {
 	blocks: ReturnType<typeof useBlockLists>;
+	scope: () => PrimaryKey | null;
+	page: () => { root: { collection: string; item: PrimaryKey }; state: BlockRoomState } | null;
 	/** The item open in the fields panel, which previews its own edits, others' included */
 	panelItem: ComputedRef<string | null>;
 	sendPresence: (data: PresenceData) => void;
-	sendPreview: (data: { collection: string; item: string | number; changes: Record<string, any> }) => void;
+	sendPreview: (data: {
+		collection: string;
+		item: string | number;
+		changes: Record<string, any>;
+		paths?: boolean;
+	}) => void;
 	refreshCanvas: () => void;
 }) {
 	const fieldsStore = useFieldsStore();
@@ -61,13 +70,15 @@ export function useBlockPresence({
 		return info ? roomKey(info.collection, info.item) : null;
 	});
 
-	/** One room per block item on the page; blocks a draft created aren't saved items yet, so have none */
+	/** JSON entries share their page room. Relational blocks each have their own. */
 	const rooms = computed(() => {
 		const byKey = new Map<string, { key: string; collection: string; item: string | number; selected: boolean }>();
 
 		for (const list of blocks.lists.value) {
+			if (blocks.isJsonList(list)) continue;
+
 			for (const row of blocks.getRows(list)) {
-				if (blocks.draftRows.value[list.key]?.created[row]) continue;
+				if (!scope() && blocks.draftRows.value[list.key]?.created[row]) continue;
 
 				const info = blocks.rowInfo.value[`${list.key}:${row}`];
 				if (!info) continue;
@@ -93,15 +104,26 @@ export function useBlockPresence({
 		for (const list of blocks.lists.value) {
 			for (const row of blocks.getRows(list)) {
 				const info = blocks.rowInfo.value[`${list.key}:${row}`];
-				const state = info ? states.value[roomKey(info.collection, info.item)] : null;
-				if (!info || !state) continue;
+				if (!info) continue;
+				const json = blocks.isJsonList(list);
+				const state = json ? page()?.state : states.value[roomKey(info.collection, info.item)];
+				if (!state) continue;
 
 				const here = Object.entries(state.focused).flatMap(([connection, field]) => {
 					if (connection === state.connectionId) return [];
 					const user = state.users.find((candidate) => candidate.connection === connection);
 					if (!user) return [];
 
-					const onField = field === ITEM_FOCUS ? null : field;
+					const prefix = `${list.field}.${row}`;
+					if (json && field !== prefix && !field.startsWith(`${prefix}.`)) return [];
+					const local = json ? field.slice(prefix.length + 1) : field;
+					if (json && local.includes('.')) return [];
+					const onField = !local || local === ITEM_FOCUS ? null : local;
+
+					const definition = json
+						? blocks.getJsonField(list.collection, list.item, field)
+						: fieldsStore.getField(info.collection, local);
+
 					const { name, avatar_url } = formatUserAvatar(user);
 
 					return [
@@ -109,7 +131,7 @@ export function useBlockPresence({
 							name: userName(user),
 							color: resolveColor(user.color),
 							field: onField,
-							fieldName: onField ? (fieldsStore.getField(info.collection, onField)?.name ?? onField) : null,
+							fieldName: onField ? (definition?.name ?? onField) : null,
 							avatar: {
 								image: avatar_url ? loadAvatar(avatar_url) : null,
 								initial: name?.substring(0, 1) ?? null,
@@ -129,6 +151,28 @@ export function useBlockPresence({
 	});
 
 	watch(presence, (data) => sendPresence(data), { deep: true });
+
+	const pagePreview = computed(() => {
+		const current = page();
+		if (!current) return null;
+		const { collection, item } = current.root;
+
+		const changes = Object.fromEntries(
+			Object.entries(current.state.edits).filter(([path, value]) => {
+				if (value !== null && !['string', 'number', 'boolean'].includes(typeof value)) return false;
+				const field = blocks.getJsonField(collection, item, path);
+				return field && !field.meta?.hidden;
+			}),
+		);
+
+		return { collection, item, changes, paths: true };
+	});
+
+	watch(pagePreview, (next, previous) => {
+		if (isEqual(next, previous)) return;
+		if (next && Object.keys(next.changes).length) sendPreview(next);
+		else if (previous && Object.keys(previous.changes).length) sendPreview({ ...previous, changes: {} });
+	});
 
 	let ownSaveEnd = 0;
 	let echoTimer: ReturnType<typeof setTimeout> | undefined;
@@ -162,6 +206,8 @@ export function useBlockPresence({
 
 	/** A freshly loaded site shows saved values, so others' unsaved typing goes to it again */
 	function resendPreviews() {
+		if (pagePreview.value && Object.keys(pagePreview.value.changes).length) sendPreview(pagePreview.value);
+
 		for (const [key, state] of Object.entries(states.value)) {
 			if (key === panelItem.value || !Object.keys(state.edits).length) continue;
 			const [collection, item] = splitKey(key);
@@ -189,7 +235,14 @@ export function useBlockPresence({
 	/** Live typing from an inline edit on the canvas, shared like typing in a form field */
 	function onInlineInput({ collection, item, field, value }: InlineInputData) {
 		const key = roomKey(collection, item);
-		const field$ = states.value[key]?.context.registerField(field);
+		const current = page();
+
+		const state =
+			current && key === roomKey(current.root.collection, current.root.item) && field.includes('.')
+				? current.state
+				: states.value[key];
+
+		const field$ = state?.context.registerField(field);
 		if (!field$) return;
 
 		if (value !== null) {

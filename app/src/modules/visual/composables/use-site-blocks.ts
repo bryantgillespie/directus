@@ -164,7 +164,16 @@ export function useSiteBlocks({
 		editingLayer.value?.sendDraftRows(blocks.draftRows.value);
 	});
 
+	let remotePaths: Record<string, any> = {};
+	let localPaths: Record<string, any> = {};
+
 	let lastPreview: { target: Parameters<typeof onFieldsPreview>[0]; changes: Record<string, any> } | null = null;
+
+	watch([() => rootList.value?.key, () => version.value?.key, blocks.selected], () => {
+		if (!lastPreview?.target.json) return;
+		localPaths = {};
+		lastPreview = null;
+	});
 
 	return {
 		rootList,
@@ -511,10 +520,12 @@ export function useSiteBlocks({
 				return plain && field && !field.meta?.hidden;
 			});
 
+			localPaths = Object.fromEntries(shown.map(([key, value]) => [`${prefix}${key}`, value]));
+
 			editingLayer.value?.sendPreview({
 				collection: list.collection,
 				item: list.item,
-				changes: Object.fromEntries(shown.map(([key, value]) => [`${prefix}${key}`, value])),
+				changes: { ...remotePaths, ...localPaths },
 			});
 
 			return;
@@ -528,11 +539,19 @@ export function useSiteBlocks({
 		collection,
 		item,
 		changes,
+		paths,
 	}: {
 		collection: string;
 		item: PrimaryKey;
 		changes: Record<string, any>;
+		paths?: boolean;
 	}) {
+		if (paths) {
+			remotePaths = changes;
+			editingLayer.value?.sendPreview({ collection, item, changes: { ...remotePaths, ...localPaths } });
+			return;
+		}
+
 		editingLayer.value?.sendPreview({
 			collection,
 			item,

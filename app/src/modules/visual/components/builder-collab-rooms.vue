@@ -19,6 +19,7 @@ defineProps<{
 		:collection="root.collection"
 		:item="root.item"
 		:version="collab.pageVersionId.value"
+		page
 		:selected="false"
 		@state="collab.setPageState"
 		@saved="collab.presence.onSaved"
@@ -32,6 +33,7 @@ defineProps<{
 		:collection="collab.otherPageRoom.value.collection"
 		:item="collab.otherPageRoom.value.item"
 		:version="collab.otherPageRoom.value.version"
+		page
 		:selected="false"
 		@state="collab.setOtherPageState"
 		@saved="collab.onOtherPageSaved"

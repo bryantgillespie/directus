@@ -305,7 +305,13 @@ export function useBlockLists({
 
 		if (seq !== jsonValuesSeq || key !== version.value?.key) return;
 		jsonVersion = key;
-		if (JSON.stringify(next) !== JSON.stringify(jsonValues.value)) jsonValues.value = next;
+		if (JSON.stringify(next) === JSON.stringify(jsonValues.value)) return;
+		jsonValues.value = next;
+
+		// The room's save notice arrives before this cache refresh. Reload the open entry from the new list.
+		const row = selected.value;
+		const info = row && rowInfo.value[`${row.key}:${row.row}`];
+		if (info && isJsonTypeKey(info.collection)) markSaved(info.collection, info.item);
 	}
 
 	/** Labels for JSON entries come from the value already read, so they need no request of their own */

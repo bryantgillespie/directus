@@ -13,6 +13,7 @@ const props = defineProps<{
 	collection: string;
 	item: PrimaryKey;
 	selected: boolean;
+	page?: boolean;
 	/** The page's draft, whose room hears every save to it, block changes included */
 	version?: PrimaryKey | null;
 	/** The page's draft a block is edited in, so its typing stays apart from the published block's room */
@@ -36,7 +37,8 @@ const { users, focused, connectionId, collabContext } = useCollab(
 	edits,
 	async () => {
 		// A draft's block rooms are told which fields its saves cleared, so others' unsaved typing stays
-		if (!props.scope && Object.keys(edits.value).length) edits.value = {};
+		if (!props.scope && !props.page && Object.keys(edits.value).length) edits.value = {};
+
 		emit('saved');
 	},
 	undefined,
@@ -48,6 +50,7 @@ const { users, focused, connectionId, collabContext } = useCollab(
 			emit('saved');
 		},
 		quiet: true,
+		observePaths: props.page,
 		scope: computed(() => (props.scope ? String(props.scope) : null)),
 	},
 );
