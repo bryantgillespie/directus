@@ -44,14 +44,17 @@ const collections = computed(() => {
 
 	return collectionsStore.collections.filter((collection) => {
 		const template = collection.meta?.preview_url;
-		if (!template || !permissionsStore.hasPermission(collection.collection, 'create')) return false;
+		if (collection.meta?.singleton || !template || !permissionsStore.hasPermission(collection.collection, 'create'))
+			return false;
 
-		const blank = Object.fromEntries(getFieldsFromTemplate(template).map((field) => [field, '']));
+		const blank = {};
+		for (const field of getFieldsFromTemplate(template)) set(blank, field, '');
 		const url = renderPreviewUrl(template, blank);
 		return !!url && origins.has(parseUrl(url)?.origin);
 	});
 });
 
+const retryEdits = ref<Record<string, any>>();
 const creating = ref<Collection | null>(null);
 const saving = ref(false);
 
@@ -78,12 +81,11 @@ async function onCreate(edits: Record<string, any>) {
 			params: { fields: fields.length ? fields : undefined },
 		});
 
-		const item: Record<string, any> = {};
-		for (const field of fields) set(item, field, response.data.data?.[field] ?? '');
-
-		const url = renderPreviewUrl(template, item);
+		const url = renderPreviewUrl(template, response.data?.data ?? {});
 		if (url) emit('created', url);
 	} catch (error) {
+		retryEdits.value = edits;
+		creating.value = collection;
 		unexpectedError(error);
 	} finally {
 		saving.value = false;
@@ -115,7 +117,10 @@ function renderPreviewUrl(template: string, item: Record<string, any>) {
 				v-for="collection in collections"
 				:key="collection.collection"
 				clickable
-				@click="creating = collection"
+				@click="
+					retryEdits = undefined;
+					creating = collection;
+				"
 			>
 				<VListItemIcon><VIcon :name="collection.icon" /></VListItemIcon>
 				<VListItemContent>{{ collection.name }}</VListItemContent>
@@ -128,6 +133,7 @@ function renderPreviewUrl(template: string, item: Record<string, any>) {
 		v-model:active="creatingActive"
 		overlay="drawer"
 		:collection="creating.collection"
+		:edits="retryEdits"
 		primary-key="+"
 		@input="onCreate"
 	/>
