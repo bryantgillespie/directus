@@ -15,7 +15,7 @@ import type EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockAiTools } from '@/modules/visual/composables/use-block-ai-tools';
 import type { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { parseJsonFieldPath } from '@/modules/visual/utils/json-lists';
-import { previewableChanges } from '@/modules/visual/utils/preview-changes';
+import { isPreviewValue, previewableChanges } from '@/modules/visual/utils/preview-changes';
 import { useCollectionsStore } from '@/stores/collections';
 import { useFieldsStore } from '@/stores/fields';
 import { useNotificationsStore } from '@/stores/notifications';
@@ -516,11 +516,12 @@ export function useSiteBlocks({
 
 			const shown = Object.entries(changes).filter(([key, value]) => {
 				const field = fields.find((candidate) => candidate.field === key);
-				const plain = value === null || ['string', 'number', 'boolean'].includes(typeof value);
-				return plain && field && !field.meta?.hidden;
+				return field && !field.meta?.hidden && isPreviewValue(value, field);
 			});
 
-			localPaths = Object.fromEntries(shown.map(([key, value]) => [`${prefix}${key}`, value]));
+			localPaths = Object.fromEntries(
+				shown.map(([key, value]) => [`${prefix}${key}`, Array.isArray(value) ? [...value] : value]),
+			);
 
 			editingLayer.value?.sendPreview({
 				collection: list.collection,
