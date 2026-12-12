@@ -11,6 +11,7 @@ import { OverlayManager } from './lib/overlay-manager.ts';
 import { PageManager } from './lib/page-manager.ts';
 import { PresenceOverlay } from './lib/presence-overlay.ts';
 import { RectTracker } from './lib/rect-tracker.ts';
+import { ScrollMemory } from './lib/scroll-memory.ts';
 import type { CheckFieldAccessData, EditableElementOptions, EditConfig, ListConfig } from './lib/types/index.ts';
 
 export async function apply({
@@ -113,6 +114,8 @@ export async function apply({
 		interactionSuspended = false;
 		startBlockInteraction();
 	}
+
+	ScrollMemory.start();
 
 	DomObserver.start(() => {
 		InlineEditor.removeDetached();
@@ -224,6 +227,7 @@ export function remove(): void {
 	interactionSuspended = false;
 	interactionGeneration++;
 	DomObserver.stop();
+	ScrollMemory.stop();
 	PageManager.stop();
 	InlineEditor.stop();
 	BlockOverlay.stop();
