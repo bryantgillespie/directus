@@ -638,6 +638,7 @@ function useVersionSelection() {
 						:icon="fieldsTarget.json?.icon"
 						:saving="blocks.saving.value"
 						:saved-item="blocks.savedItem.value"
+						:version-key="selectedVersion?.key"
 						:scope="blockScope"
 						:collab="!blockRoomsOff && !fieldsTarget.json"
 						:read="fieldsTarget.read"

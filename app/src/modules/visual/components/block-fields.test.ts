@@ -53,6 +53,25 @@ describe('block-fields', () => {
 		expect(form.props('loading')).toBe(false);
 	});
 
+	it('keeps typing and reloads the other fields from the draft', async () => {
+		let resolveDraft!: (item: Record<string, any>) => void;
+		const draft = new Promise<Record<string, any>>((resolve) => (resolveDraft = resolve));
+		const read = vi.fn().mockResolvedValueOnce({ title: 'Published' }).mockReturnValueOnce(draft);
+		const wrapper = mountFields(read);
+		await flushPromises();
+
+		const form = wrapper.findComponent(VFormStub);
+		form.vm.$emit('update:modelValue', { headline: 'Typing' });
+		await wrapper.setProps({ versionKey: 'draft' });
+		expect(form.props('loading')).toBe(false);
+		form.vm.$emit('update:modelValue', { headline: 'Still typing' });
+		resolveDraft({ title: 'Draft' });
+		await flushPromises();
+
+		expect(form.props('initialValues')).toEqual({ title: 'Draft' });
+		expect(form.props('modelValue')).toEqual({ headline: 'Still typing' });
+	});
+
 	it('leaves the lists the outline edits out of the form', async () => {
 		const pinia = createTestingPinia({ createSpy: vi.fn });
 

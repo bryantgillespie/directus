@@ -152,6 +152,8 @@ export function useBlockLists({
 	let rowInfoSeq = 0;
 	const rowInfoRequests = new Map<string, number>();
 	/** The values of JSON fields that hold lists, by `collection:item:field`, as the open version shows them */
+	let jsonValuesSeq = 0;
+	let jsonVersion: string | undefined;
 	const jsonValues = ref<Record<string, unknown>>({});
 
 	const supportedLists = computed(() => lists.value.filter((list) => getSchema(list)));
@@ -273,6 +275,8 @@ export function useBlockLists({
 
 	/** Reads the JSON fields the site's lists are in, from the open version when there is one */
 	async function loadJsonValues() {
+		const seq = ++jsonValuesSeq;
+		const key = version.value?.key;
 		const targets = new Map<string, { collection: string; item: PrimaryKey; fields: Set<string> }>();
 
 		for (const list of lists.value) {
@@ -299,6 +303,8 @@ export function useBlockLists({
 			}),
 		);
 
+		if (seq !== jsonValuesSeq || key !== version.value?.key) return;
+		jsonVersion = key;
 		if (JSON.stringify(next) !== JSON.stringify(jsonValues.value)) jsonValues.value = next;
 	}
 
@@ -934,7 +940,15 @@ export function useBlockLists({
 	/** Reads a block's own item for the fields panel, from the draft when there is one */
 	async function readRow(list: ListData, row: string) {
 		if (isJsonList(list)) {
-			const entry = getJsonEntries(list).find((candidate) => String(candidate['id']) === row);
+			let entries = getJsonEntries(list);
+
+			if (jsonVersion !== version.value?.key) {
+				const { root } = parseJsonListPath(list.field);
+				const item = await readItem(list, [root]);
+				entries = getJsonListValue(item[root], list.field) ?? [];
+			}
+
+			const entry = entries.find((candidate) => String(candidate['id']) === row);
 			if (!entry) throw Object.assign(new Error('Unknown row'), { response: { status: 404 } });
 			return cloneDeep(entry);
 		}
@@ -953,9 +967,9 @@ export function useBlockLists({
 		return item as Record<string, any>;
 	}
 
-	async function readItem(target: SaveTarget) {
+	async function readItem(target: SaveTarget, fields?: string[]) {
 		const response = await api.get(`${getEndpoint(target.collection)}/${encodeURIComponent(target.item)}`, {
-			params: await getReadVersion(target),
+			params: { ...(await getReadVersion(target)), ...(fields && { fields }) },
 		});
 
 		return response.data.data as Record<string, any>;

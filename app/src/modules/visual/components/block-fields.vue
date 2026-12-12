@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { VERSION_KEY_DRAFT } from '@directus/constants';
 import type { Field, PrimaryKey } from '@directus/types';
 import { isEqual } from 'lodash-es';
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
@@ -24,6 +25,7 @@ const {
 	savedItem = null,
 	saving,
 	scope = null,
+	versionKey,
 	collab = true,
 	hiddenFields = [],
 	fieldDefinitions,
@@ -44,6 +46,7 @@ const {
 	savedItem?: { collection: string; item: PrimaryKey; seq: number } | null;
 	/** The page's draft, so typing here shares a room with others on that draft, not the published block */
 	scope?: PrimaryKey | null;
+	versionKey?: string;
 	/** Off while no room matches where saves land, e.g. a draft the first edit has yet to create */
 	collab?: boolean;
 	read: () => Promise<Record<string, any>>;
@@ -145,6 +148,13 @@ watch(
 	},
 );
 
+watch(
+	() => versionKey,
+	(next, previous) => {
+		if (!previous && next === VERSION_KEY_DRAFT) load(true);
+	},
+);
+
 watch(edits, (changes) => emit('preview', changes), { deep: true });
 
 // Starts over from the saved values, but not for saves elsewhere like a reorder or another block
@@ -180,7 +190,7 @@ function onRemoteSave() {
 
 async function load(keepEdits = false) {
 	const seq = ++loadSeq;
-	loading.value = true;
+	loading.value = !keepEdits || item.value === null;
 	unavailable.value = false;
 	if (!keepEdits) edits.value = {};
 
