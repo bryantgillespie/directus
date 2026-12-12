@@ -80,7 +80,7 @@ describe('apply()', () => {
 		const data = { collection: 'articles', item: 1, changes: { title: 'New', visible: false, image: null } };
 		EditableStore.preview(data);
 		expect(el.textContent).toBe('Original');
-		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'articles:1': data.changes });
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'articles:1': { changes: data.changes } });
 
 		EditableStore.clearPreview('articles', '1');
 		expect(onPreview).toHaveBeenLastCalledWith({});
@@ -93,12 +93,17 @@ describe('apply()', () => {
 		const data = { collection: 'pages_json', item: 'p', changes: { 'blocks.row.buttons.b.label': 'Go' } };
 		EditableStore.preview(data);
 		navigate({ url: window.location.href, title: 'Edited title' });
-		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'pages_json:p': data.changes });
+		expect(onPreview).toHaveBeenCalledExactlyOnceWith({ 'pages_json:p': { changes: data.changes } });
 
 		EditableStore.preview({ ...data, item: 'other' });
-		expect(onPreview).toHaveBeenLastCalledWith({ 'pages_json:p': data.changes, 'pages_json:other': data.changes });
+
+		expect(onPreview).toHaveBeenLastCalledWith({
+			'pages_json:p': { changes: data.changes },
+			'pages_json:other': { changes: data.changes },
+		});
+
 		EditableStore.preview({ ...data, item: 'other', changes: {} });
-		expect(onPreview).toHaveBeenLastCalledWith({ 'pages_json:p': data.changes });
+		expect(onPreview).toHaveBeenLastCalledWith({ 'pages_json:p': { changes: data.changes } });
 		onPreview.mockClear();
 		navigate({ url: 'https://example.com/next', title: 'Next' });
 		expect(onPreview).toHaveBeenCalledExactlyOnceWith({});
@@ -113,7 +118,7 @@ describe('apply()', () => {
 		EditableStore.preview(data);
 		handle?.remove();
 		EditableStore.preview(data);
-		expect(onPreview.mock.calls).toEqual([[{ 'articles:1': data.changes }], [{}]]);
+		expect(onPreview.mock.calls).toEqual([[{ 'articles:1': { changes: data.changes } }], [{}]]);
 	});
 
 	it('returns undefined when connect() returns false', async () => {

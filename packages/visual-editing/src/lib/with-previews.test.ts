@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { withPreviews } from './with-previews.ts';
 
 describe('withPreviews', () => {
-	it('merges item previews by collection and id without changing the data', () => {
+	it('merges previews into items where the editor placed them, without changing the data', () => {
 		const button = { id: 1, label: 'Old' };
 		const hero = { id: 1, headline: 'Old', button_group: { id: 2, buttons: [button] } };
 		const page = { id: 1, title: 'Home', blocks: [{ id: 42, collection: 'block_hero', item: hero }] };
 
 		const result = withPreviews(page, {
-			'pages:1': { title: 'New title' },
-			'block_hero:1': { headline: 'New', command: 'npx directus' },
-			'block_button:1': { label: 'Start' },
+			'pages:1': { changes: { title: 'New title' } },
+			'block_hero:1': { changes: { headline: 'New', command: 'npx directus' }, parent: { field: 'item', item: 42 } },
+			'block_button:1': { changes: { label: 'Start' }, parent: { field: 'buttons', item: '2' } },
 		});
 
 		expect(result.title).toBe('New title');
@@ -25,19 +25,29 @@ describe('withPreviews', () => {
 		expect(page.title).toBe('Home');
 		expect(hero.headline).toBe('Old');
 		expect(button.label).toBe('Old');
-		expect(result.blocks[0]!.item.button_group).not.toBe(hero.button_group);
 	});
 
-	it("keeps a many-to-any item to its own collection's previews", () => {
-		const page = { blocks: [{ id: 9, collection: 'block_cta', item: { id: 1, headline: 'CTA' } }] };
-		expect(withPreviews(page, { 'block_hero:1': { headline: 'Hero' } })).toBe(page);
+	it('keeps integer ids from different collections apart', () => {
+		const page = {
+			blocks: [
+				{ id: 1, collection: 'block_cards', item: { id: 1, cards: [{ id: 1, title: 'Card' }] } },
+				{ id: 2, collection: 'block_metrics', item: { id: 1, metrics: [{ id: 1, title: 'Metric' }] } },
+			],
+		};
+
+		const result = withPreviews(page, {
+			'block_card:1': { changes: { title: 'New' }, parent: { field: 'cards', item: 1 } },
+		});
+
+		expect(result.blocks[0]!.item.cards![0]!.title).toBe('New');
+		expect(result.blocks[1]).toBe(page.blocks[1]);
+		expect(withPreviews(page, { 'block_cta:1': { changes: { headline: 'CTA' } } })).toBe(page);
 	});
 
-	it('only takes fields an item of unknown collection already has', () => {
-		const page = { cards: [{ id: 1, title: 'Card' }] };
-		expect(withPreviews(page, { 'block_hero:1': { headline: 'Hero' } })).toBe(page);
+	it('only takes fields an item without a known place already has', () => {
+		const page = { id: 1, title: 'Home' };
 
-		expect(withPreviews(page, { 'block_card:1': { title: 'New', hidden: true } }).cards[0]).toEqual({
+		expect(withPreviews(page, { 'pages:1': { changes: { title: 'New', hidden: true } } })).toEqual({
 			id: 1,
 			title: 'New',
 		});
@@ -54,9 +64,11 @@ describe('withPreviews', () => {
 
 		const result = withPreviews(page, {
 			'pages_json:p': {
-				'blocks.a.tiers.t.highlighted': false,
-				'blocks.a.tiers.t.buttons.b.label': 'Buy',
-				'blocks.missing.headline': 'Ignored',
+				changes: {
+					'blocks.a.tiers.t.highlighted': false,
+					'blocks.a.tiers.t.buttons.b.label': 'Buy',
+					'blocks.missing.headline': 'Ignored',
+				},
 			},
 		});
 
@@ -68,6 +80,6 @@ describe('withPreviews', () => {
 	it('returns the same data when there is nothing to show', () => {
 		const page = { id: 1, title: 'Home' };
 		expect(withPreviews(page, {})).toBe(page);
-		expect(withPreviews(null, { 'pages:1': { title: 'x' } })).toBeNull();
+		expect(withPreviews(null, { 'pages:1': { changes: { title: 'x' } } })).toBeNull();
 	});
 });

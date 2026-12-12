@@ -77,10 +77,15 @@ export type PreviewData = {
 	collection: string;
 	item: PrimaryKey;
 	changes: Record<string, unknown>;
+	/** Where the item sits in the site's data, when the editor knows: e.g. a card under its group's `cards` */
+	parent?: { field: string; item: PrimaryKey } | undefined;
 };
 
-/** Unsaved values by `collection:item`. JSON fields use paths with row ids, e.g. `blocks.<row id>.headline`. */
-export type Previews = Record<string, PreviewData['changes']>;
+/**
+ * Unsaved values by `collection:item`, with where each item sits when known. JSON fields use paths with
+ * row ids, e.g. `blocks.<row id>.headline`.
+ */
+export type Previews = Record<string, Pick<PreviewData, 'changes' | 'parent'>>;
 
 export type RowRef = { key: string; row: string };
 

@@ -12,7 +12,7 @@ export const FIELD_READY_ATTRIBUTE = 'data-directus-ready';
 type PreviewListener = {
 	callback: (previews: Previews) => void;
 	items?: EditableElement[] | undefined;
-	active: Map<string, PreviewData['changes']>;
+	active: Map<string, Previews[string]>;
 };
 
 export class EditableStore {
@@ -126,7 +126,7 @@ export class EditableStore {
 
 	/** `skip` is the field being typed in on the site, whose text the preview would reset under the caret */
 	static preview(data: PreviewData, skip: EditableElement | null = null) {
-		const { collection, item, changes } = data;
+		const { collection, item, changes, parent } = data;
 		const key = `${collection}:${item}`;
 		let handled = false;
 
@@ -139,7 +139,7 @@ export class EditableStore {
 			)
 				continue;
 
-			if (Object.keys(changes).length) listener.active.set(key, changes);
+			if (Object.keys(changes).length) listener.active.set(key, parent ? { changes, parent } : { changes });
 			else listener.active.delete(key);
 			listener.callback(Object.fromEntries(listener.active));
 			handled = true;

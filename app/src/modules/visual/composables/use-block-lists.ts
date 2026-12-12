@@ -188,6 +188,7 @@ export function useBlockLists({
 		linkWithoutId,
 		getRows,
 		getSchema,
+		placeOf,
 		getListLabel,
 		isBlockCollection,
 		savesToDraft,
@@ -461,6 +462,27 @@ export function useBlockLists({
 
 	function rowKey(list: ListData, row: string) {
 		return `${list.key}:${row}`;
+	}
+
+	/**
+	 * Where an item sits in the site's data, so the site's preview finds the right one when another collection
+	 * has an item with the same id: a block under its junction row's item field, a card under its group's field.
+	 */
+	function placeOf(collection: string, item: PrimaryKey): { field: string; item: PrimaryKey } | undefined {
+		for (const list of lists.value) {
+			const schema = getSchema(list);
+			if (!schema || schema.type === 'json') continue;
+
+			for (const row of getRows(list)) {
+				const info = rowInfo.value[rowKey(list, row)];
+				if (info?.collection !== collection || String(info.item) !== String(item)) continue;
+				return schema.type === 'm2a'
+					? { field: schema.junctionField!, item: row }
+					: { field: list.field, item: list.item };
+			}
+		}
+
+		return undefined;
 	}
 
 	/** The rows to show for a list: the site's, plus draft-created rows the site couldn't place */

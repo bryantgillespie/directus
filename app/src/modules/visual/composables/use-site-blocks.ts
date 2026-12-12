@@ -557,6 +557,7 @@ export function useSiteBlocks({
 			collection,
 			item,
 			changes: previewableChanges(changes, (field) => fieldsStore.getField(collection, field)),
+			parent: blocks.placeOf(collection, item),
 		});
 	}
 }
