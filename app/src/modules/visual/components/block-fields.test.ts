@@ -6,15 +6,20 @@ import BlockFields from './block-fields.vue';
 import { i18n } from '@/lang';
 import { useFieldsStore } from '@/stores/fields';
 
+let remoteSave: () => Promise<void>;
+
 vi.mock('@/composables/use-collab', () => ({
-	useCollab: () => ({
-		collabContext: undefined,
-		discard: vi.fn(),
-		users: ref([]),
-		collabCollision: ref(undefined),
-		update: vi.fn(),
-		clearCollidingChanges: vi.fn(),
-	}),
+	useCollab: (...args: any[]) => {
+		remoteSave = args[5];
+		return {
+			collabContext: undefined,
+			discard: vi.fn(),
+			users: ref([]),
+			collabCollision: ref(undefined),
+			update: vi.fn(),
+			clearCollidingChanges: vi.fn(),
+		};
+	},
 }));
 
 const VFormStub = defineComponent({
@@ -51,6 +56,27 @@ describe('block-fields', () => {
 		const form = wrapper.findComponent(VFormStub);
 		expect(form.props('initialValues')).toEqual({ id: 1, headline: 'Hello' });
 		expect(form.props('loading')).toBe(false);
+	});
+
+	it('waits for the refreshed draft before reloading the panel and keeps local typing', async () => {
+		const read = vi.fn().mockResolvedValue({ id: 1, headline: 'Hello' });
+		const wrapper = mountFields(read);
+		await wrapper.setProps({ scope: 'v1', versionKey: 'draft' });
+		await flushPromises();
+		read.mockClear();
+		const form = wrapper.findComponent(VFormStub);
+		form.vm.$emit('update:modelValue', { headline: 'Still typing' });
+		await remoteSave();
+		await remoteSave();
+		expect(read).not.toHaveBeenCalled();
+
+		read.mockResolvedValue({ id: 1, headline: 'Hello', title: 'Updated' });
+		await wrapper.setProps({ savedItem: { collection: 'block_hero', item: 1, seq: 1 } });
+		await flushPromises();
+
+		expect(read).toHaveBeenCalledOnce();
+		expect(form.props('initialValues')).toMatchObject({ title: 'Updated' });
+		expect(form.props('modelValue')).toEqual({ headline: 'Still typing' });
 	});
 
 	it('keeps typing and reloads the other fields from the draft', async () => {

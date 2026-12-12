@@ -179,6 +179,7 @@ function draftWithUnnamedGroup() {
 
 it('reads the order and labels together after a remote save to a draft with new rows', async () => {
 	const blocks = await setup([pageList]);
+
 	delta = {
 		blocks: {
 			create: [{ id: 'J2', collection: 'block_hero', item: { id: 'H2', headline: 'New' }, sort: 2 }],

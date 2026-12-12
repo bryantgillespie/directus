@@ -524,14 +524,15 @@ export function useBlockLists({
 	 * After someone else saves: their changes can be to any row, the draft, or its labels, and a draft may
 	 * now exist. A known draft keeps its id; one deleted elsewhere is forgotten when reading it fails.
 	 */
-	function refreshAll() {
+	async function refreshAll(panel?: { collection: string; primaryKey: PrimaryKey } | null) {
 		for (const [key, id] of versionIds) if (id === null) versionIds.delete(key);
 
 		for (const list of lists.value) {
 			for (const row of getRows(list)) staleRows.add(rowKey(list, row));
 		}
 
-		return refreshDraft();
+		await refreshDraft();
+		if (panel) markSaved(panel.collection, panel.primaryKey);
 	}
 
 	async function fetchDraftRows() {

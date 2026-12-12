@@ -179,6 +179,9 @@ onBeforeUnmount(() => clearTimeout(echoTimer));
 
 /** Someone saved. Our own save already reloaded the form, so its echo waits a moment in case others follow. */
 function onRemoteSave() {
+	// Every scoped room hears the same draft save. The builder reloads this panel once its draft cache is fresh.
+	if (scope && versionKey) return Promise.resolve();
+
 	clearTimeout(echoTimer);
 
 	const wait = ownSaveEnd + ECHO_DELAY - Date.now();

@@ -45,7 +45,7 @@ export function useBuilderCollab({
 			const root = rootList.value;
 			if (root)
 				editingLayer.value?.sendSaved({ key: root.key, collection: root.collection, item: root.item, payload: {} });
-			blocks.refreshAll();
+			blocks.refreshAll(version.value ? fieldsTarget.value : null);
 			remoteSaves.value++;
 		},
 	});
