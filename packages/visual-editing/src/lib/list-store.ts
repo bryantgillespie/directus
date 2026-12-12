@@ -41,7 +41,12 @@ export class ListStore {
 	}
 
 	static removeDetached() {
-		ListStore.items = ListStore.items.filter((item) => item.element.isConnected);
+		ListStore.items = ListStore.items.filter((item) => {
+			if (item.element.isConnected) return true;
+
+			ListStore.byElement.delete(item.element);
+			return false;
+		});
 	}
 
 	static removeItems() {

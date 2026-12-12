@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { apply, disable, remove, setAttr } from './index.ts';
 import { DirectusFrame } from './lib/directus-frame.ts';
 import { EditableStore } from './lib/editable-store.ts';
+import { ListStore } from './lib/list-store.ts';
 import { PageManager } from './lib/page-manager.ts';
 import type { EditConfig } from './lib/types/index.ts';
 
@@ -70,6 +71,25 @@ afterEach(() => {
 });
 
 describe('apply()', () => {
+	it('registers a cached list again when the same node returns', async () => {
+		vi.useFakeTimers();
+
+		try {
+			const list = document.createElement('main');
+			list.dataset['directusList'] = 'collection:pages;item:1;field:blocks';
+			document.body.append(list);
+			await apply({ directusUrl: 'https://directus.example.com' });
+			list.remove();
+			await vi.advanceTimersByTimeAsync(100);
+			expect(ListStore.getItems()).toHaveLength(0);
+			document.body.append(list);
+			await vi.advanceTimersByTimeAsync(100);
+			expect(ListStore.getItems()).toHaveLength(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('hands the site complete previews once per item, including fields without elements', async () => {
 		const onPreview = vi.fn();
 		const el = createEditableElement({ collection: 'articles', item: 1, fields: 'title' });
