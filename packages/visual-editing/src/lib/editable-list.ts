@@ -11,6 +11,7 @@ export class EditableList {
 	static readonly DRAFT_ITEM_DATASET = 'directusDraftItem';
 	private static readonly VALID_KEYS: Array<keyof ListConfig> = ['collection', 'item', 'field'];
 
+	private readonly marker: string;
 	readonly element: HTMLElement;
 	readonly key: string;
 	readonly config: ListConfig;
@@ -21,11 +22,16 @@ export class EditableList {
 	constructor(element: HTMLElement, key: string = crypto.randomUUID()) {
 		this.element = element;
 		this.key = key;
-		this.config = EditableList.listAttrToObject(element.dataset[EditableList.LIST_DATASET]!);
+		this.marker = element.dataset[EditableList.LIST_DATASET]!;
+		this.config = EditableList.listAttrToObject(this.marker);
 
 		if (isBlank(String(this.config.item ?? ''))) {
 			this.config.item = element.dataset[EditableList.DRAFT_ITEM_DATASET] ?? this.config.item;
 		}
+	}
+
+	hasCurrentMarker() {
+		return this.element.dataset[EditableList.LIST_DATASET] === this.marker;
 	}
 
 	/** Collection, item, and field, plus a count for the same list rendered more than once */

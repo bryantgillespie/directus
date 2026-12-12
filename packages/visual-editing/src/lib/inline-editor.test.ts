@@ -79,6 +79,17 @@ describe('InlineEditor', () => {
 		return { item, title, onCommit };
 	}
 
+	it('never commits replacement page text to the previous item', () => {
+		const { title, onCommit } = setup('Hello');
+		title.dataset['directus'] = 'collection:block_hero;item:11;fields:headline';
+		title.textContent = 'Next page';
+		InlineEditor.removeDetached();
+
+		expect(InlineEditor.active).toBe(false);
+		expect(onCommit).not.toHaveBeenCalled();
+		expect(title.textContent).toBe('Next page');
+	});
+
 	it('saves the new value along with the text the edit started from', () => {
 		const { title, onCommit } = setup('  Hello  ');
 

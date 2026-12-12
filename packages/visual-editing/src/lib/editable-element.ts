@@ -14,6 +14,7 @@ export class EditableElement {
 	private optionsWritable = true;
 	private customClass: string | undefined = undefined;
 
+	private readonly marker: string;
 	readonly element: HTMLElement;
 	readonly key: string; // A unique key to identify editable elements – not to be confused with the primary key
 	readonly editConfig: EditConfigStrict;
@@ -41,11 +42,16 @@ export class EditableElement {
 	constructor(element: HTMLElement) {
 		this.element = element;
 		this.key = crypto.randomUUID();
-		this.editConfig = EditableElement.editAttrToObject(this.element.dataset[EditableElement.DATASET]!);
+		this.marker = element.dataset[EditableElement.DATASET]!;
+		this.editConfig = EditableElement.editAttrToObject(this.marker);
 
 		if (isBlank(String(this.editConfig.item ?? ''))) {
 			this.editConfig.item = element.dataset[EditableList.DRAFT_ITEM_DATASET] ?? this.editConfig.item;
 		}
+	}
+
+	hasCurrentMarker() {
+		return this.element.dataset[EditableElement.DATASET] === this.marker;
 	}
 
 	activate() {

@@ -47,6 +47,7 @@ export class InlineEditor {
 	static stop() {
 		if (!InlineEditor.started) return;
 		InlineEditor.started = false;
+		InlineEditor.armed = null;
 
 		InlineEditor.end(false);
 		document.removeEventListener('pointerdown', InlineEditor.onPointerDown, true);
@@ -81,8 +82,10 @@ export class InlineEditor {
 
 	/** Saves an edit whose element the site's re-render removed, since blur doesn't reliably fire then */
 	static removeDetached() {
-		if (InlineEditor.editing && !InlineEditor.editing.item.element.isConnected) InlineEditor.end(true);
-		if (InlineEditor.editTarget && !InlineEditor.editTarget.element.isConnected) InlineEditor.showEditButton(null);
+		const stale = (item: EditableElement) => !item.element.isConnected || !item.hasCurrentMarker();
+		if (InlineEditor.editing && stale(InlineEditor.editing.item)) InlineEditor.end(true);
+		if (InlineEditor.editTarget && stale(InlineEditor.editTarget)) InlineEditor.showEditButton(null);
+		if (InlineEditor.armed && stale(InlineEditor.armed)) InlineEditor.armed = null;
 	}
 
 	private static onScroll = () => InlineEditor.showEditButton(null);
@@ -171,7 +174,7 @@ export class InlineEditor {
 
 		const armed = InlineEditor.armed;
 		InlineEditor.armed = null;
-		if (!armed?.element.contains(target)) return;
+		if (!armed?.element.contains(target) || !armed.hasCurrentMarker()) return;
 
 		event.preventDefault();
 		event.stopImmediatePropagation();
@@ -316,7 +319,8 @@ export class InlineEditor {
 		const { collection, item: primaryKey, fields } = item.editConfig;
 
 		// Clearing the text cancels, since an empty element collapses and can't be clicked again
-		const save = commit && value.trim() !== '' && value !== previous && primaryKey !== null;
+		const current = item.hasCurrentMarker();
+		const save = current && commit && value.trim() !== '' && value !== previous && primaryKey !== null;
 
 		element.removeEventListener('keydown', InlineEditor.onKeyDown);
 		element.removeEventListener('blur', InlineEditor.onBlur);
@@ -326,8 +330,12 @@ export class InlineEditor {
 		InlineEditor.inputTimer = null;
 		element.removeAttribute('contenteditable');
 		element.classList.remove(InlineEditor.EDITING_CLASS_NAME);
-		element.replaceChildren(text);
-		text.nodeValue = save ? withTemplateWhitespace(value, original) : original;
+
+		if (current) {
+			element.replaceChildren(text);
+			text.nodeValue = save ? withTemplateWhitespace(value, original) : original;
+		}
+
 		window.getSelection()?.removeAllRanges();
 
 		// The commit goes first, so the editor knows to keep the live value up until it's saved

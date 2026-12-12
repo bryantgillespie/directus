@@ -92,9 +92,9 @@ export class EditableStore {
 			item.rectObserver?.unobserve();
 			item.overlayElement?.remove();
 			item.removeHoverListener();
-			EditableStore.byElement.delete(item.element);
+			if (EditableStore.getItem(item.element) === item) EditableStore.byElement.delete(item.element);
 			EditableStore.byKey.delete(item.key);
-			EditableStore.marked.delete(item);
+			if (EditableStore.marked.delete(item)) item.element.removeAttribute(FIELD_READY_ATTRIBUTE);
 		});
 
 		const removed = new Set(items);
@@ -213,7 +213,9 @@ export class EditableStore {
 	}
 
 	static removeDetached() {
-		EditableStore.removeItems(EditableStore.items.filter((item) => !item.element.isConnected));
+		EditableStore.removeItems(
+			EditableStore.items.filter((item) => !item.element.isConnected || !item.hasCurrentMarker()),
+		);
 	}
 
 	static highlightItems(show: boolean) {

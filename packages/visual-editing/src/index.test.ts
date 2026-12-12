@@ -71,6 +71,33 @@ afterEach(() => {
 });
 
 describe('apply()', () => {
+	it('updates fields and lists when a router reuses the page elements', async () => {
+		vi.useFakeTimers();
+
+		try {
+			const element = createEditableElement();
+			element.dataset['directusList'] = 'collection:pages;item:1;field:blocks';
+			await apply({ directusUrl: 'https://directus.example.com' });
+			const old = EditableStore.getItem(element)!;
+
+			element.dataset['directus'] = 'collection:articles;item:2';
+			element.dataset['directusList'] = 'collection:pages;item:2;field:blocks';
+			await vi.advanceTimersByTimeAsync(100);
+
+			expect(EditableStore.getItemByKey(old.key)).toBeUndefined();
+			expect(EditableStore.getItem(element)?.editConfig.item).toBe('2');
+			expect(ListStore.getItem(element)?.config.item).toBe('2');
+
+			delete element.dataset['directus'];
+			delete element.dataset['directusList'];
+			await vi.advanceTimersByTimeAsync(100);
+			expect(EditableStore.getItem(element)).toBeUndefined();
+			expect(ListStore.getItems()).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('registers a cached list again when the same node returns', async () => {
 		vi.useFakeTimers();
 
