@@ -85,3 +85,49 @@ test('shares the page room for JSON rows and joins draft creations only inside t
 	expect(sendPreview).toHaveBeenLastCalledWith(expect.objectContaining({ changes: {} }));
 	wrapper.unmount();
 });
+
+test('a delayed clear cannot erase fresh typing or outlive the editor', async () => {
+	vi.useFakeTimers();
+	const field = { onFocus: vi.fn(), onFieldUpdate: vi.fn(), onBlur: vi.fn(), onFieldUnset: vi.fn() };
+	let presence!: ReturnType<typeof useBlockPresence>;
+
+	const wrapper = mount({
+		setup() {
+			presence = useBlockPresence({
+				blocks: { saving: ref(false), lists: ref([]) } as any,
+				page: () => null,
+				scope: () => null,
+				panelItem: computed(() => null),
+				sendPresence: vi.fn(),
+				sendPreview: vi.fn(),
+				refreshCanvas: vi.fn(),
+			});
+
+			return () => null;
+		},
+	});
+
+	try {
+		presence.onState('hero:1', { context: { registerField: () => field }, edits: {} } as any);
+		const target = { collection: 'hero', item: 1, field: 'title' };
+		const save = Promise.withResolvers<void>();
+		presence.trackCommit(target, save.promise);
+		presence.onInlineInput({ ...target, value: null });
+		presence.onInlineInput({ ...target, value: 'More typing' });
+		save.resolve();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(field.onFieldUnset).not.toHaveBeenCalled();
+
+		presence.onInlineInput({ ...target, value: null });
+		await vi.advanceTimersByTimeAsync(500);
+		expect(field.onFieldUnset).toHaveBeenCalledOnce();
+
+		presence.onInlineInput({ ...target, value: null });
+		await vi.advanceTimersByTimeAsync(10);
+		wrapper.unmount();
+		await vi.advanceTimersByTimeAsync(500);
+		expect(field.onFieldUnset).toHaveBeenCalledOnce();
+	} finally {
+		vi.useRealTimers();
+	}
+});

@@ -63,6 +63,15 @@ export function useBlockPresence({
 	const avatarImages = reactive<Record<string, string | null>>({});
 	/** Inline edits being saved, so their live value stays up for others until the save lands */
 	const commits = new Map<string, Promise<unknown>>();
+	const pendingClears = new Map<string, { timer?: ReturnType<typeof setTimeout> }>();
+
+	function cancelClears() {
+		for (const pending of pendingClears.values()) clearTimeout(pending.timer);
+		pendingClears.clear();
+		commits.clear();
+	}
+
+	watch(scope, cancelClears);
 
 	const selectedItem = computed(() => {
 		const selected = blocks.selected.value;
@@ -199,6 +208,7 @@ export function useBlockPresence({
 
 	// A save landing as the editor closes shouldn't refresh lists that are gone
 	onBeforeUnmount(() => {
+		cancelClears();
 		clearTimeout(echoTimer);
 	});
 
@@ -245,6 +255,10 @@ export function useBlockPresence({
 		const field$ = state?.context.registerField(field);
 		if (!field$) return;
 
+		const id = `${key}:${field}`;
+		clearTimeout(pendingClears.get(id)?.timer);
+		pendingClears.delete(id);
+
 		if (value !== null) {
 			field$.onFocus();
 			field$.onFieldUpdate(value);
@@ -253,10 +267,22 @@ export function useBlockPresence({
 
 		field$.onBlur();
 
-		const commit = commits.get(`${key}:${field}`) ?? Promise.resolve();
-		commits.delete(`${key}:${field}`);
+		const commit = commits.get(id) ?? Promise.resolve();
+		commits.delete(id);
 
-		commit.finally(() => setTimeout(() => field$.onFieldUnset(), CLEAR_DELAY));
+		const pending: { timer?: ReturnType<typeof setTimeout> } = {};
+		pendingClears.set(id, pending);
+
+		function scheduleClear() {
+			if (pendingClears.get(id) !== pending) return;
+
+			pending.timer = setTimeout(() => {
+				pendingClears.delete(id);
+				field$!.onFieldUnset();
+			}, CLEAR_DELAY);
+		}
+
+		commit.then(scheduleClear, scheduleClear);
 	}
 
 	function trackCommit({ collection, item, field }: Omit<InlineInputData, 'value'>, save: unknown) {
