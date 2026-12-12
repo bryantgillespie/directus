@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { isPublishedVersionKey, VERSION_KEY_DRAFT, VERSION_KEY_PUBLISHED } from '@directus/constants';
-import type { ContentVersion, PrimaryKey } from '@directus/types';
+import type { ContentVersion } from '@directus/types';
 import { sameOrigin } from '@directus/utils/browser';
 import { useHead } from '@unhead/vue';
 import { useBreakpoints, useElementHover, useLocalStorage } from '@vueuse/core';
-import { isNil, uniqBy } from 'lodash-es';
+import { isNil } from 'lodash-es';
 import { computed, type ComputedRef, onBeforeUnmount, provide, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
@@ -20,16 +20,16 @@ import VMenu from '@/components/v-menu.vue';
 import { useCollectionPermissions } from '@/composables/use-permissions';
 import { BREAKPOINTS } from '@/constants';
 import VersionChip from '@/modules/content/components/version-chip.vue';
-import BlockCollab from '@/modules/visual/components/block-collab.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
+import BuilderCollabRooms from '@/modules/visual/components/builder-collab-rooms.vue';
 import BuilderConversation from '@/modules/visual/components/builder-conversation.vue';
 import BuilderLeftPanel from '@/modules/visual/components/builder-left-panel.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import NewPageButton from '@/modules/visual/components/new-page-button.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
-import { type BlockRoomState, useBlockPresence } from '@/modules/visual/composables/use-block-presence';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
+import { useBuilderCollab } from '@/modules/visual/composables/use-builder-collab';
 import { useBuilderTabs } from '@/modules/visual/composables/use-builder-tabs';
 import { usePaletteDrag } from '@/modules/visual/composables/use-palette-drag';
 import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
@@ -177,118 +177,16 @@ aiContextStore.visualEditorContext = async () => {
 
 onBeforeUnmount(() => (aiContextStore.visualEditorContext = null));
 
-const panelItem = computed(() =>
-	fieldsTarget.value ? `${fieldsTarget.value.collection}:${fieldsTarget.value.primaryKey}` : null,
-);
-
-const remoteSaves = ref(0);
-
-const presence = useBlockPresence({
+const collab = useBuilderCollab({
 	blocks,
-	panelItem,
-	sendPresence: (data) => editingLayer.value?.sendPresence(data),
+	rootList,
+	version: selectedVersion,
+	fieldsTarget,
+	editingLayer,
 	sendPreview,
-	refreshCanvas: () => {
-		const root = rootList.value;
-		if (root)
-			editingLayer.value?.sendSaved({ key: root.key, collection: root.collection, item: root.item, payload: {} });
-		blocks.refreshAll();
-		remoteSaves.value++;
-	},
 });
 
-/** The page's draft, if it has one. Its blocks are edited apart from their published rooms. */
-const pageVersionId = ref<PrimaryKey | null>(null);
-/** The page's draft while the published page is open, so the editor can see who's in it */
-const draftVersionId = ref<PrimaryKey | null>(null);
-
-watch(
-	[rootList, selectedVersion, blocks.saving, remoteSaves],
-	async ([root, version], _, onCleanup) => {
-		// A lookup that resolves after the page or version changed again is dropped
-		let stale = false;
-		onCleanup(() => (stale = true));
-
-		const pageVersion = root && version ? await getPageVersionId(root, version.key) : null;
-		if (stale) return;
-		pageVersionId.value = pageVersion;
-
-		const draftVersion =
-			root && !version
-				? ((await blocks.getVersionId(root.collection, root.item, VERSION_KEY_DRAFT, false)) ?? null)
-				: null;
-
-		if (stale) return;
-		draftVersionId.value = draftVersion;
-	},
-	{ immediate: true },
-);
-
-/**
- * The draft block edits land in, for their typing to share its room: the open draft, or on a published view
- * whose edits go to the draft, that draft. Published edits stay in the published rooms.
- */
-const blockScope = computed(() => {
-	if (pageVersionId.value) return pageVersionId.value;
-	const root = rootList.value;
-	return root && blocks.savesToDraft(root) ? draftVersionId.value : null;
-});
-
-/** A published view whose first edit creates the draft has no room yet that matches where typing would land */
-const blockRoomsOff = computed(() => {
-	const root = rootList.value;
-	return !!root && !pageVersionId.value && !draftVersionId.value && blocks.savesToDraft(root);
-});
-
-/**
- * An open draft that doesn't exist yet is created, so its typing has a room apart from the published page's
- * from the start. Two editors can race to create it, so a failed create looks again.
- */
-async function getPageVersionId(root: { collection: string; item: PrimaryKey }, key: string) {
-	try {
-		return (await blocks.getVersionId(root.collection, root.item, key, key === VERSION_KEY_DRAFT)) ?? null;
-	} catch {
-		return (await blocks.getVersionId(root.collection, root.item, key, false).catch(() => null)) ?? null;
-	}
-}
-
-/** The page in the mode not open here: published while in a draft, the draft (if any) while published */
-const otherPageRoom = computed(() => {
-	const root = rootList.value;
-	if (!root) return null;
-	if (pageVersionId.value) return { collection: root.collection, item: root.item, version: null, published: true };
-	if (draftVersionId.value)
-		return { collection: root.collection, item: root.item, version: draftVersionId.value, published: false };
-	return null;
-});
-
-const pageState = ref<BlockRoomState | null>(null);
-const otherPageState = ref<BlockRoomState | null>(null);
-
-/** Everyone on the page in either mode. Both page rooms have everyone, since each editor joins both. */
-const headerUsers = computed(() =>
-	uniqBy(
-		[...presence.users.value, ...(pageState.value?.users ?? []), ...(otherPageState.value?.users ?? [])],
-		'connection',
-	),
-);
-
-/**
- * Someone in the other mode's page room but none of our block rooms is in the other mode. Editors here join
- * both page rooms, but block rooms only for their own mode; the content module joins just its own page room.
- */
-const headerStatuses = computed(() => {
-	if (!otherPageRoom.value || !presence.rooms.value.length) return {};
-
-	const status = otherPageRoom.value.published ? t('collab_viewing_published') : t('collab_viewing_draft');
-	const here = new Set(presence.users.value.map((user) => user.connection));
-
-	return Object.fromEntries(
-		(otherPageState.value?.users ?? [])
-			.filter((user) => !here.has(user.connection))
-			.map((user) => [user.connection, status]),
-	);
-});
+const { presence, blockScope, blockRoomsOff, headerUsers, headerStatuses } = collab;
 
 /** A published save changes what a draft shows, since the draft is built on it. Not the other way round. */
 function onFieldsPreview(changes: Record<string, any>) {
@@ -298,10 +196,6 @@ function onFieldsPreview(changes: Record<string, any>) {
 function onSiteLoad() {
 	presence.resendPreviews();
 	resendFieldsPreview();
-}
-
-function onOtherPageSaved() {
-	if (otherPageRoom.value?.published) presence.onSaved();
 }
 
 const { paletteDrag, onPaletteTarget, onPaletteDrop, onPaletteDragStart, cancelPaletteDrag } = usePaletteDrag({
@@ -523,44 +417,7 @@ function useVersionSelection() {
 			<template #append-url>
 				<CollabIndicatorHeader v-if="headerUsers.length > 1" :model-value="headerUsers" :statuses="headerStatuses" />
 
-				<BlockCollab
-					v-if="rootList"
-					:key="`${rootList.collection}:${rootList.item}:${pageVersionId}`"
-					:collection="rootList.collection"
-					:item="rootList.item"
-					:version="pageVersionId"
-					:selected="false"
-					@state="pageState = $event"
-					@saved="presence.onSaved"
-					@deleted="blocks.forgetVersions(rootList.collection, rootList.item)"
-					@vue:unmounted="pageState = null"
-				/>
-
-				<BlockCollab
-					v-if="otherPageRoom"
-					:key="`${otherPageRoom.collection}:${otherPageRoom.item}:${otherPageRoom.version}`"
-					:collection="otherPageRoom.collection"
-					:item="otherPageRoom.item"
-					:version="otherPageRoom.version"
-					:selected="false"
-					@state="otherPageState = $event"
-					@saved="onOtherPageSaved"
-					@vue:unmounted="otherPageState = null"
-				/>
-
-				<template v-if="!blockRoomsOff">
-					<BlockCollab
-						v-for="room in presence.rooms.value"
-						:key="room.key"
-						:collection="room.collection"
-						:item="room.item"
-						:scope="blockScope"
-						:selected="room.selected"
-						@state="presence.onState(room.key, $event)"
-						@saved="presence.onSaved"
-						@vue:unmounted="presence.onRemove(room.key)"
-					/>
-				</template>
+				<BuilderCollabRooms :collab :root="rootList" :blocks />
 
 				<VMenu v-if="isVersionSelectable" show-arrow :placement="'bottom'">
 					<template #activator="{ toggle }">

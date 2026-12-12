@@ -5,10 +5,12 @@ import { computed, provide, ref, toRef, useTemplateRef, watch } from 'vue';
 import VDrawer from '@/components/v-drawer.vue';
 import BlockFields from '@/modules/visual/components/block-fields.vue';
 import BlockRemoveDialog from '@/modules/visual/components/block-remove-dialog.vue';
+import BuilderCollabRooms from '@/modules/visual/components/builder-collab-rooms.vue';
 import BuilderLeftPanel from '@/modules/visual/components/builder-left-panel.vue';
 import EditingLayer from '@/modules/visual/components/editing-layer.vue';
 import { useBlockLists } from '@/modules/visual/composables/use-block-lists';
 import { BLOCK_TYPE_INFO } from '@/modules/visual/composables/use-block-type-info';
+import { useBuilderCollab } from '@/modules/visual/composables/use-builder-collab';
 import { useBuilderTabs } from '@/modules/visual/composables/use-builder-tabs';
 import { usePaletteDrag } from '@/modules/visual/composables/use-palette-drag';
 import { useSiteBlocks } from '@/modules/visual/composables/use-site-blocks';
@@ -80,6 +82,28 @@ watch(target, (value) => {
 
 const { creating, creatingActive, fieldsTarget } = site;
 
+// The same rooms as the visual editor, so people here and there see each other's typing and saves
+const collab = useBuilderCollab({
+	blocks,
+	rootList: site.rootList,
+	version: toRef(props, 'version'),
+	// The fields being edited here: the side panel's, or the drawer's while it's open
+	fieldsTarget: computed(() => {
+		if (props.panels) return fieldsTarget.value;
+		return drawerOpen.value ? target.value : null;
+	}),
+	editingLayer,
+	sendPreview: site.sendPreview,
+});
+
+const { presence, blockScope, blockRoomsOff } = collab;
+
+/** A reloaded site shows saved values, so unsaved typing, others' and our own, goes to it again */
+function onSiteLoad() {
+	presence.resendPreviews();
+	site.onSiteLoad();
+}
+
 const serverStore = useServerStore();
 const hasBlocks = computed(() => blocks.lists.value.length > 0);
 
@@ -119,10 +143,11 @@ defineExpose({ hasBlocks });
 		@remove-row="site.onSiteRemoveRow"
 		@duplicate-row="site.onSiteDuplicateRow"
 		@row-to-context="site.onSiteRowToContext"
-		@site-load="site.onSiteLoad"
+		@site-load="onSiteLoad"
 		@palette-target="onPaletteTarget"
 		@palette-drop="onPaletteDrop"
-		@inline-edit="site.onSiteInlineEdit"
+		@inline-edit="(data) => presence.trackCommit(data, site.onSiteInlineEdit(data))"
+		@inline-input="presence.onInlineInput"
 		@saved="(data) => emit('saved', data)"
 		@switch-version="(key, onSwitched) => emit('switchVersion', key, onSwitched)"
 	/>
@@ -157,7 +182,8 @@ defineExpose({ hasBlocks });
 				:saving="blocks.saving.value"
 				:saved-item="blocks.savedItem.value"
 				:version-key="version?.key"
-				:collab="false"
+				:scope="blockScope"
+				:collab="!blockRoomsOff && !fieldsTarget.json"
 				:read="fieldsTarget.read"
 				:save="fieldsTarget.save"
 				@preview="(changes) => site.onFieldsPreview(fieldsTarget!, changes)"
@@ -188,7 +214,8 @@ defineExpose({ hasBlocks });
 				:saving="blocks.saving.value"
 				:saved-item="blocks.savedItem.value"
 				:version-key="version?.key"
-				:collab="false"
+				:scope="blockScope"
+				:collab="!blockRoomsOff && !target.json"
 				:read="target.read"
 				:save="target.save"
 				@preview="(changes) => site.onFieldsPreview(target!, changes)"
@@ -197,6 +224,8 @@ defineExpose({ hasBlocks });
 			/>
 		</div>
 	</VDrawer>
+
+	<BuilderCollabRooms :collab :root="site.rootList.value" :blocks />
 
 	<BlockRemoveDialog
 		v-model="site.removeDialogActive.value"
